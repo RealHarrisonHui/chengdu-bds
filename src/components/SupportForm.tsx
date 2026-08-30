@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { formatGBP } from '@/lib/config'
+import { uploadLogo } from '@/lib/uploadLogo'
 import { SUPPORTER_TIERS } from '@/lib/zones'
 
 export function SupportForm({ initialTier }: { initialTier?: string }) {
@@ -22,15 +23,11 @@ export function SupportForm({ initialTier }: { initialTier?: string }) {
 
   async function upload(file: File) {
     setError(null)
-    const form = new FormData()
-    form.append('file', file)
-    const res = await fetch('/api/upload', { method: 'POST', body: form })
-    const json = await res.json()
-    if (!res.ok || !json.ok) {
-      setError(json.message ?? 'Upload failed.')
-      return
+    try {
+      setLogoUrl(await uploadLogo(file))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Upload failed.')
     }
-    setLogoUrl(json.url)
   }
 
   async function submit(e: React.FormEvent) {

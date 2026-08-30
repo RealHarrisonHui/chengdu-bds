@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { CAMPAIGN, depositForPence, formatGBP } from '@/lib/config'
+import { uploadLogo } from '@/lib/uploadLogo'
 import type { AuctionState, SpotState } from '@/lib/types'
 
 interface Props {
@@ -40,12 +41,7 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
     setUploading(true)
     setError(null)
     try {
-      const form = new FormData()
-      form.append('file', file)
-      const res = await fetch('/api/upload', { method: 'POST', body: form })
-      const json = await res.json()
-      if (!res.ok || !json.ok) throw new Error(json.message ?? 'Upload failed.')
-      setLogoUrl(json.url)
+      setLogoUrl(await uploadLogo(file))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Upload failed.')
     } finally {
