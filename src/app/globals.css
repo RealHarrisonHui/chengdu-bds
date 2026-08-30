@@ -1,0 +1,47 @@
+@import "tailwindcss";
+
+/**
+ * Light, warm-neutral palette.
+ *
+ * The page is deliberately quiet so the shirt and the sponsor logos carry the colour —
+ * a bidder is judging how their brand looks, and a dark chrome would tint that judgement.
+ */
+:root {
+  --background: #f6f6f4;
+  --foreground: #0e0e10;
+  /* Card and pin surfaces sit slightly above the page rather than being pure white. */
+  --surface: #ffffff;
+  --border: #e5e4e0;
+  --muted: #6b6a66;
+  /**
+   * Alternating section band, one step *down* from --background rather than up to white.
+   *
+   * Down, because cards are --surface (pure white): a white band would make every card on
+   * it disappear. Both band tones therefore stay tinted, and white cards read as raised on
+   * either one. The step is small on purpose — enough to mark a section boundary in
+   * peripheral vision, not enough to look like a coloured panel.
+   */
+  --band: #eeede8;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-line: var(--border);
+  --color-muted: var(--muted);
+  --color-band: var(--band);
+  --font-sans: var(--font-inter);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-inter), Inter, system-ui, sans-serif;
+}
+
+/* Tabular figures everywhere money or a countdown appears, so digits stop jittering. */
+.nums {
+  font-variant-numeric: tabular-nums;
+}
