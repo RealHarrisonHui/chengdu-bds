@@ -130,8 +130,8 @@ export function AuctionPage({ initial }: { initial: LiveAuction }) {
               className="aspect-square w-full"
             />
             <p className="mt-2 text-center text-xs text-muted">
-              Drag to rotate. Pins show the current price — dashed outlines on the shirt
-              are still free. One spot covers both the outfield and keeper kit.
+              Pins show the current price — dashed outlines on the shirt are still free.
+              One spot covers both the outfield and keeper kit.
               {stale ? ' · reconnecting…' : ''}
             </p>
           </div>

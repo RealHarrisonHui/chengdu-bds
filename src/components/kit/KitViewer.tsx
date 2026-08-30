@@ -44,6 +44,43 @@ const DRIFT = {
 type KitControls = ComponentRef<typeof OrbitControls>
 
 /**
+ * "Drag to rotate", inside the frame.
+ *
+ * The caption under the canvas said this first, but it's 12px of muted text *outside* the
+ * picture, so it reads as a footnote about the image rather than an instruction for it.
+ * In-frame and styled like the kit toggle above it, it reads as part of the viewer's own
+ * chrome — the same reason the toggle works where a caption wouldn't.
+ *
+ * `pointer-events-none` is essential: this sits over the mesh, and a pill that swallowed
+ * the pointer would block drags and clicks on the very spots it is advertising.
+ *
+ * `aria-hidden` because the caption below carries the same sentence as real text, and the
+ * shirt is not keyboard-operable anyway — announcing a mouse instruction twice to a screen
+ * reader would be noise, not help.
+ */
+function DragHint({ visible }: { visible: boolean }) {
+  return (
+    <div
+      aria-hidden
+      className={`pointer-events-none absolute inset-x-0 bottom-3 flex justify-center transition-opacity duration-500 ${
+        visible ? 'opacity-100' : 'opacity-0'
+      }`}
+    >
+      <span className="flex items-center gap-1.5 rounded-full border border-line bg-surface/90 px-3 py-1.5 text-xs font-semibold shadow-sm backdrop-blur">
+        {/* Two chevrons around a grip: a rotate affordance that needs no colour to read. */}
+        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 9 1.5 12 4 15" />
+          <path d="M20 9 22.5 12 20 15" />
+          <circle cx="12" cy="12" r="3.2" />
+        </svg>
+        Drag to rotate
+      </span>
+    </div>
+  )
+}
+
+
+/**
  * Swings the camera out and back once, then stops for good.
  *
  * Drives the azimuth directly instead of using OrbitControls' own `autoRotate`, for two
@@ -280,6 +317,19 @@ export function KitViewer({
   const wrapRef = useRef<HTMLDivElement>(null)
   const controlsRef = useRef<KitControls | null>(null)
 
+  /**
+   * The hint retires once the visitor has rotated the shirt themselves.
+   *
+   * Named `dragHint…` rather than `showHint` on purpose: `showHints` is already a prop on
+   * this component meaning the dashed price outlines on unsold zones, and two names that
+   * differ by one letter for unrelated things is a bug waiting to happen.
+   *
+   * Unlike the drift's cancel this can safely be React state: nothing is being overridden
+   * frame by frame, so a re-render is soon enough, and the fade wants a rendered class
+   * change anyway.
+   */
+  const [dragHintVisible, setDragHintVisible] = useState(true)
+
   return (
     <div ref={wrapRef} className={`relative ${className ?? ''}`}>
       <Canvas
@@ -319,6 +369,9 @@ export function KitViewer({
         />
         <OrbitControls
           ref={controlsRef}
+          // Fires on pointer-down, touch and wheel — so the hint retires the moment the
+          // visitor takes over, whichever way they do it.
+          onStart={() => setDragHintVisible(false)}
           enablePan={false}
           minDistance={1.6}
           maxDistance={4.2}
@@ -329,6 +382,8 @@ export function KitViewer({
         />
         <OpeningDrift controlsRef={controlsRef} />
       </Canvas>
+
+      <DragHint visible={dragHintVisible} />
 
       {/* Kit toggle. One spot buys both kits, so this is a preview, not a choice. */}
       <div className="absolute left-3 top-3 flex rounded-full border border-line bg-surface/90 p-0.5 shadow-sm backdrop-blur">
