@@ -79,13 +79,13 @@ export async function POST(req: Request) {
       name: sponsorName,
       email,
     })
-    attachHold(result.bid.id, holdId)
+    await attachHold(result.bid.id, holdId)
   } catch {
     // Deliberately non-fatal; surfaced in /admin via the payment log.
   }
 
   return NextResponse.json({
     ...result,
-    state: getAuctionState(),
+    state: await getAuctionState(),
   })
 }

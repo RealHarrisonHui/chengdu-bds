@@ -8,6 +8,7 @@ import {
   winnersCsv,
   getAuctionState,
   seedDemoData,
+  storeBackend,
 } from '@/lib/store'
 import { getPaymentLog, isMockPayments } from '@/lib/payments'
 import { ADMIN_COOKIE, checkPassword, isAdmin, tokenFor } from '@/lib/adminAuth'
@@ -21,7 +22,7 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url)
   if (url.searchParams.get('export') === 'csv') {
-    return new NextResponse(winnersCsv(), {
+    return new NextResponse(await winnersCsv(), {
       headers: {
         'content-type': 'text/csv; charset=utf-8',
         'content-disposition': 'attachment; filename="jersey-sponsors.csv"',
@@ -29,13 +30,22 @@ export async function GET(req: Request) {
     })
   }
 
+  const [sponsors, settings, state] = await Promise.all([
+    listSponsorsForAdmin(),
+    getSettings(),
+    getAuctionState(),
+  ])
+
   return NextResponse.json({
     ok: true,
-    sponsors: listSponsorsForAdmin(),
-    settings: getSettings(),
-    state: getAuctionState(),
+    sponsors,
+    settings,
+    state,
     payments: getPaymentLog(),
     mockPayments: isMockPayments(),
+    // Which store is live. With the in-memory store every bid is lost on redeploy, so
+    // this is worth stating in the UI rather than inferring from behaviour.
+    storeBackend,
   })
 }
 
@@ -79,19 +89,19 @@ export async function POST(req: Request) {
     case 'hideSponsor': {
       const id = String(body.id ?? '')
       const hidden = body.hidden !== false
-      if (!setSponsorHidden(id, hidden)) {
+      if (!(await setSponsorHidden(id, hidden))) {
         return NextResponse.json({ ok: false, message: 'Not found.' }, { status: 404 })
       }
-      return NextResponse.json({ ok: true, state: getAuctionState() })
+      return NextResponse.json({ ok: true, state: await getAuctionState() })
     }
 
     case 'hideSupporter': {
       const id = String(body.id ?? '')
       const hidden = body.hidden !== false
-      if (!setSupporterHidden(id, hidden)) {
+      if (!(await setSupporterHidden(id, hidden))) {
         return NextResponse.json({ ok: false, message: 'Not found.' }, { status: 404 })
       }
-      return NextResponse.json({ ok: true, state: getAuctionState() })
+      return NextResponse.json({ ok: true, state: await getAuctionState() })
     }
 
     case 'settings': {
@@ -112,10 +122,13 @@ export async function POST(req: Request) {
       if (typeof body.auctionClosed === 'boolean') {
         patch.auctionClosed = body.auctionClosed
       }
+      // Sequential: updateSettings can promote leading bids to won, and the state read
+      // has to see that.
+      const settings = await updateSettings(patch)
       return NextResponse.json({
         ok: true,
-        settings: updateSettings(patch),
-        state: getAuctionState(),
+        settings,
+        state: await getAuctionState(),
       })
     }
 
@@ -126,8 +139,8 @@ export async function POST(req: Request) {
           { status: 403 },
         )
       }
-      seedDemoData()
-      return NextResponse.json({ ok: true, state: getAuctionState() })
+      await seedDemoData()
+      return NextResponse.json({ ok: true, state: await getAuctionState() })
     }
 
     default:

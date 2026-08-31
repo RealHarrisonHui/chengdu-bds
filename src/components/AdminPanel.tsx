@@ -28,6 +28,8 @@ interface AdminData {
     at: string
   }>
   mockPayments: boolean
+  /** Which store is live. 'memory' means every bid is lost on restart or redeploy. */
+  storeBackend: 'supabase' | 'memory'
 }
 
 export function AdminPanel() {
@@ -145,6 +147,14 @@ export function AdminPanel() {
         <p className="mt-4 rounded-xl bg-amber-500/10 p-3 text-sm text-amber-200">
           Payments are mocked — no real money moves. Before going live, confirm that
           sponsorship income routes through the club account.
+        </p>
+      )}
+
+      {data.storeBackend === 'memory' && (
+        <p className="mt-4 rounded-xl bg-amber-500/10 p-3 text-sm text-amber-200">
+          <strong>Memory store active:</strong> every bid and supporter is lost when the
+          server restarts or redeploys. Set <code className="bg-black/20 px-1 py-0.5 rounded text-xs">NEXT_PUBLIC_SUPABASE_URL</code> and <code className="bg-black/20 px-1 py-0.5 rounded text-xs">SUPABASE_SERVICE_ROLE_KEY</code> for
+          persistent storage.
         </p>
       )}
 

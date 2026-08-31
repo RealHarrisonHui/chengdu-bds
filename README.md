@@ -15,14 +15,44 @@ npm run dev                       # http://localhost:3000
 ADMIN_PASSWORD=... npm run dev    # to enable /admin
 ```
 
-No database or API keys needed — the auction runs on an in-memory store that resets when
-the server restarts. Good for demoing to the team.
+With no further setup, the auction runs on an in-memory store that resets when the server
+restarts. Good for demoing to the team; useless for real bids, since a redeploy or an
+idle scale-down on serverless wipes every row.
+
+**For persistence**, add a Supabase project:
 
 ```bash
-npm test              # geometry + auction logic checks
-npm run prepare:model # regenerate public/models/kit-shirt.glb from assets/
+NEXT_PUBLIC_SUPABASE_URL=...      # Settings → API
+SUPABASE_SERVICE_ROLE_KEY=...     # Settings → API — server-only, never NEXT_PUBLIC_
+npm run dev
+```
+
+See `.env.example`. Both variables have to be set together — `src/lib/store/index.ts`
+picks the backend by checking for both, and `src/lib/store/client.ts` warns if only one is
+present rather than silently falling back to memory. Run the migration in
+`supabase/migrations/0001_init.sql` against the project first (via the Supabase SQL editor,
+or `supabase db push` with the CLI); `src/lib/store/supabase.ts` seeds the `spots` table
+from `src/lib/zones.ts` itself on first use, so nothing else needs seeding by hand.
+
+Both stores implement the same interface (`src/lib/store/index.ts`), so nothing outside
+that file and the two backends knows which is active — except `/admin`, which shows a
+banner when the memory store is live, since that's worth knowing before relying on it.
+
+The concurrency guarantee moves backend to backend: in memory it's a promise chain that
+only holds within one process; on Supabase it's the `FOR UPDATE` row lock inside
+`place_bid()` plus the `bids_one_leader_per_spot` unique index, both in the migration —
+the mechanism that actually matters once more than one server instance can be handling
+bids.
+
+```bash
+npm test               # geometry + auction logic + Supabase checks + route checks
+npm run check:supabase # just the Supabase suite — skips cleanly with no credentials set
+npm run prepare:model  # regenerate public/models/kit-shirt.glb from assets/
 npm run build
 ```
+
+`check:supabase` and `check:routes` are destructive — they wipe auction rows in whatever
+project the environment points at. Point them at a dev project, never production.
 
 ## How it works
 

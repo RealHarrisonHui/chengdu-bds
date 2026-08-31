@@ -34,7 +34,7 @@ export async function POST(req: Request) {
     )
   }
 
-  const result = addSupporter({ tierId, name, logoUrl, email })
+  const result = await addSupporter({ tierId, name, logoUrl, email })
   if (!result.ok) {
     return NextResponse.json(result, { status: 400 })
   }
@@ -53,6 +53,6 @@ export async function POST(req: Request) {
   return NextResponse.json({
     ok: true,
     supporter: result.supporter,
-    state: getAuctionState(),
+    state: await getAuctionState(),
   })
 }

@@ -10,7 +10,9 @@
     "prepare:model": "tsx scripts/prepare-model.ts",
     "check:geometry": "tsx scripts/check-geometry.ts",
     "check:auction": "tsx scripts/check-auction.ts",
-    "test": "npm run check:geometry && npm run check:auction"
+    "test": "npm run check:geometry && npm run check:auction && npm run check:supabase && npm run check:routes",
+    "check:supabase": "tsx scripts/check-supabase.ts",
+    "check:routes": "tsx scripts/check-routes.ts"
   },
   "dependencies": {
     "@react-three/drei": "^10.0.7",
