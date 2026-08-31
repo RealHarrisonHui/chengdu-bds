@@ -20,7 +20,10 @@ export interface ZoneRender {
   zoneId: string
   /** Loaded logo, or null for a name-only or logo-less bid. */
   image: HTMLImageElement | null
-  /** Falls back to text when there's no logo. */
+  /**
+   * Text to print. Drawn *beneath* the logo when both are present, and on its own when
+   * there is no image — so this doubles as the fallback for a logo-less bid.
+   */
   name: string | null
   highlight?: boolean
 }
@@ -330,6 +333,48 @@ function drawZoneOutline(
   ctx.restore()
 }
 
+/**
+ * Splitting a zone between a logo and the brand name below it.
+ *
+ * Shares of the zone's padded inner height. A name is only worth printing if it can be
+ * read, and the logo is the thing being recognised, so the name gets the smaller share and
+ * the gap is wide enough that the two read as a lockup rather than one crowded block.
+ *
+ * These are shares rather than pixel sizes because the sellable zones differ by an order of
+ * magnitude — the chest is 437x273 px of texture, the nape 158x100 — so a fixed band would
+ * swallow the small ones.
+ */
+const NAME_LOCKUP = {
+  /** Share of inner height given to the name. */
+  nameShare: 0.24,
+  /** Clear air between the artwork and the name. */
+  gapShare: 0.07,
+} as const
+
+/**
+ * Draw text centred in a box, sized to fill its height and shrunk if too wide.
+ *
+ * Height drives the size — matching `drawBranding`'s treatment of the squad number — so a
+ * short name isn't left tiny in a band it could fill. Arial's caps are ~0.72 em, hence the
+ * divisor. `fitText` then only intervenes when the string would overrun the width.
+ */
+function drawFittedName(
+  ctx: CanvasRenderingContext2D,
+  ink: string,
+  text: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+) {
+  ctx.fillStyle = ink
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const size = fitText(ctx, text, w, h / 0.72, '700')
+  ctx.font = `700 ${size}px Arial, Helvetica, sans-serif`
+  ctx.fillText(text, x + w / 2, y + h / 2)
+}
+
 function drawZoneContent(
   ctx: CanvasRenderingContext2D,
   variant: KitVariant,
@@ -347,23 +392,45 @@ function drawZoneContent(
     // real print rather than a white sticker.
     ctx.save()
     const pad = Math.min(box.w, box.h) * 0.1
-    if (render.image) {
-      drawContained(
-        ctx,
-        render.image,
-        box.x + pad,
-        box.y + pad,
-        box.w - pad * 2,
-        box.h - pad * 2,
-      )
-    } else if (render.name) {
+    const inner = {
+      x: box.x + pad,
+      y: box.y + pad,
+      w: box.w - pad * 2,
+      h: box.h - pad * 2,
+    }
+
+    if (render.image && render.name) {
+      // Logo over name. The artwork gives up the band and the gap, which is the real cost
+      // of adding a name and the reason the UI offers to skip it: artwork that already
+      // contains the brand name prints larger without one.
+      const nameH = inner.h * NAME_LOCKUP.nameShare
+      const gap = inner.h * NAME_LOCKUP.gapShare
+      drawContained(ctx, render.image, inner.x, inner.y, inner.w, inner.h - nameH - gap)
       // Without a plate the text sits on the kit itself, so use the kit's own ink.
-      ctx.fillStyle = c.ink
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      const size = fitText(ctx, render.name, box.w - pad * 2, box.h * 0.5, '700')
-      ctx.font = `700 ${size}px Arial, Helvetica, sans-serif`
-      ctx.fillText(render.name, box.x + box.w / 2, box.y + box.h / 2)
+      drawFittedName(
+        ctx,
+        c.ink,
+        render.name,
+        inner.x,
+        inner.y + inner.h - nameH,
+        inner.w,
+        nameH,
+      )
+    } else if (render.image) {
+      drawContained(ctx, render.image, inner.x, inner.y, inner.w, inner.h)
+    } else if (render.name) {
+      // Name only. The band is 0.36 of the zone height, centred — which reproduces the
+      // em this used to be given directly, so logo-less bids print exactly as before.
+      const band = box.h * 0.36
+      drawFittedName(
+        ctx,
+        c.ink,
+        render.name,
+        inner.x,
+        box.y + (box.h - band) / 2,
+        inner.w,
+        band,
+      )
     }
     ctx.restore()
     // A sold spot still has a size worth seeing, so hovering reveals its footprint.

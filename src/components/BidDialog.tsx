@@ -10,14 +10,46 @@ interface Props {
   spot: SpotState
   onClose: () => void
   onBid: (state: AuctionState) => void
+  /**
+   * Logo already chosen in the free try-on, carried in so nobody picks the same file twice.
+   *
+   * `url` is a `blob:` URL that resolves only in this tab, so it is good for the preview
+   * and useless as a bid's stored logo — see `submit`, which uploads `file` at the one
+   * moment a durable URL is actually needed.
+   */
+  initialLogo?: {
+    url: string
+    file: File
+    /** The try-on's "logo already includes my name" choice, so it isn't asked twice. */
+    nameInLogo?: boolean
+  }
 }
 
-export function BidDialog({ spot, onClose, onBid }: Props) {
+export function BidDialog({ spot, onClose, onBid, initialLogo }: Props) {
   const [amount, setAmount] = useState(() => String(spot.minNextBid / 100))
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [url, setUrl] = useState('')
-  const [logoUrl, setLogoUrl] = useState<string | null>(null)
+  // What the preview draws. Either a `blob:` URL from the try-on or a `data:` URL the
+  // upload route returned.
+  const [logoUrl, setLogoUrl] = useState<string | null>(initialLogo?.url ?? null)
+  /**
+   * A logo that exists only on this device and still has to be uploaded.
+   *
+   * Non-null exactly when the artwork came from the try-on, which deliberately never made
+   * a request. Cleared as soon as the bytes have a server-side URL.
+   */
+  const [pendingFile, setPendingFile] = useState<File | null>(
+    initialLogo?.file ?? null,
+  )
+  /**
+   * "My logo already includes my brand name."
+   *
+   * Note this only decides what is *printed on the shirt*. Unlike the try-on, the display
+   * name below stays required either way: it is what the auction list, the sponsor CSV and
+   * the outbid emails call this bidder, and none of that can read a wordmark out of a PNG.
+   */
+  const [nameInLogo, setNameInLogo] = useState(initialLogo?.nameInLogo ?? false)
   const [uploading, setUploading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -45,6 +77,8 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
     setError(null)
     try {
       setLogoUrl(await uploadLogo(file))
+      // Uploaded, so there is nothing left for submit to send.
+      setPendingFile(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Upload failed.')
     } finally {
@@ -57,6 +91,22 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
     setBusy(true)
     setError(null)
     try {
+      // Upload the try-on's artwork now, not when it was chosen. A `blob:` URL cannot be
+      // stored — the server can't fetch it and no other visitor could load it — so the bid
+      // has to carry a real one. Doing it here means previewing stays a zero-request
+      // action: only an actual bid ever sends the bytes.
+      let storedLogoUrl = logoUrl
+      if (pendingFile) {
+        setUploading(true)
+        try {
+          storedLogoUrl = await uploadLogo(pendingFile)
+          setLogoUrl(storedLogoUrl)
+          setPendingFile(null)
+        } finally {
+          setUploading(false)
+        }
+      }
+
       const res = await fetch('/api/bids', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -66,7 +116,9 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
           sponsorName: name,
           email,
           sponsorUrl: url || null,
-          logoUrl,
+          logoUrl: storedLogoUrl,
+          // The shirt needs this stored, or a winner's lockup is lost on the next render.
+          printName: !nameInLogo,
         }),
       })
       const json = await res.json()
@@ -188,6 +240,8 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
                   onChange={(e) => setName(e.target.value)}
                   required
                   maxLength={80}
+                  // Required regardless of the print choice: this names the bidder in the
+                  // auction list and the CSV, not just on the shirt.
                   placeholder="Your brand or name"
                   className="mt-1.5 w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-foreground outline-none focus:border-foreground/40"
                 />
@@ -217,9 +271,7 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
             </label>
 
             <div className="mt-3">
-              <span className="text-sm font-medium text-foreground">
-                Logo <span className="text-muted">(optional)</span>
-              </span>
+              <span className="text-sm font-medium text-foreground">Your logo</span>
               <div className="mt-1.5 flex items-center gap-3">
                 <input
                   type="file"
@@ -233,7 +285,10 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
                 {logoUrl && (
                   <button
                     type="button"
-                    onClick={() => setLogoUrl(null)}
+                    onClick={() => {
+                      setLogoUrl(null)
+                      setPendingFile(null)
+                    }}
                     className="shrink-0 rounded-lg border border-line px-2.5 py-1.5 text-xs text-muted hover:bg-stone-200 hover:text-foreground"
                   >
                     Remove
@@ -243,9 +298,37 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
               <p className="mt-1 text-xs text-muted">
                 {uploading
                   ? 'Uploading…'
-                  : 'PNG, JPG or WebP, under 2 MB. No logo? We’ll print your name instead.'}
+                  : logoUrl
+                    ? 'Pick another file to replace it.'
+                    : 'PNG, JPG or WebP, under 2 MB. Required — this is what gets printed.'}
               </p>
-              {logoUrl && <ZonePreview zoneId={spot.zoneId} logoUrl={logoUrl} />}
+
+              {/* Only meaningful once there is artwork to sit above the name. */}
+              {logoUrl && (
+                <label className="mt-3 flex cursor-pointer items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={nameInLogo}
+                    onChange={(e) => setNameInLogo(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-line accent-foreground"
+                  />
+                  <span className="text-xs leading-relaxed text-muted">
+                    <span className="font-medium text-foreground">
+                      My logo already includes my brand name
+                    </span>
+                    <br />
+                    Tick this and your artwork is used on its own, full size.
+                  </span>
+                </label>
+              )}
+
+              {logoUrl && (
+                <ZonePreview
+                  zoneId={spot.zoneId}
+                  logoUrl={logoUrl}
+                  name={nameInLogo ? null : name.trim() || null}
+                />
+              )}
             </div>
 
             <div className="mt-4 rounded-xl border border-line bg-surface p-3 text-xs text-muted">
@@ -270,7 +353,7 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
 
             <button
               type="submit"
-              disabled={busy || uploading || !validAmount}
+              disabled={busy || uploading || !validAmount || !logoUrl}
               className="mt-4 w-full rounded-xl bg-foreground px-4 py-3 font-semibold text-white transition hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {busy ? 'Placing bid…' : `Bid ${validAmount ? formatGBP(pence) : ''}`}

@@ -24,6 +24,16 @@ function check(label: string, ok: boolean, detail = '') {
   if (!ok) failures++
 }
 
+/**
+ * Smallest valid PNG as a data URL.
+ *
+ * Bids now require artwork, so the happy-path posts below have to carry some. The route
+ * only checks that a logo URL is present — the bytes were validated by /api/upload when it
+ * produced the URL — so a 1x1 pixel is enough.
+ */
+const TINY_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=='
+
 function post(url: string, body: unknown): Request {
   return new Request(url, {
     method: 'POST',
@@ -62,6 +72,7 @@ async function main() {
       amountGBP: 30,
       sponsorName: 'Route Test Co',
       email: 'route@example.com',
+      logoUrl: TINY_PNG,
     }),
   )
   json = await res.json()
@@ -80,19 +91,46 @@ async function main() {
       amountGBP: 30,
       sponsorName: 'Too Low Co',
       email: 'low@example.com',
+      logoUrl: TINY_PNG,
     }),
   )
   json = await res.json()
   check('POST /api/bids rejects a bid at the same amount', res.status === 400 && json.code === 'too_low')
 
-  res = await bids.POST(post('http://localhost/api/bids', { spotId: 'chest-centre', amountGBP: 50, sponsorName: 'X', email: 'not-an-email' }))
+  res = await bids.POST(post('http://localhost/api/bids', { spotId: 'chest-centre', amountGBP: 50, sponsorName: 'X', email: 'not-an-email', logoUrl: TINY_PNG }))
   check('POST /api/bids rejects a bad email', res.status === 400)
 
-  res = await bids.POST(post('http://localhost/api/bids', { spotId: 'chest-centre', amountGBP: 30.001, sponsorName: 'X', email: 'a@b.co' }))
+  res = await bids.POST(post('http://localhost/api/bids', { spotId: 'chest-centre', amountGBP: 30.001, sponsorName: 'X', email: 'a@b.co', logoUrl: TINY_PNG }))
   check('POST /api/bids rejects sub-penny amounts', res.status === 400)
 
-  res = await bids.POST(post('http://localhost/api/bids', { spotId: 'nope', amountGBP: 50, sponsorName: 'X', email: 'a@b.co' }))
+  res = await bids.POST(post('http://localhost/api/bids', { spotId: 'nope', amountGBP: 50, sponsorName: 'X', email: 'a@b.co', logoUrl: TINY_PNG }))
   check('POST /api/bids 404s an unknown spot', res.status === 404, `${res.status}`)
+
+  res = await bids.POST(post('http://localhost/api/bids', { spotId: 'back-lower', amountGBP: 50, sponsorName: 'No Logo Co', email: 'a@b.co' }))
+  check('POST /api/bids rejects a bid with no logo', res.status === 400, `${res.status}`)
+
+  // printName round-trips into the rendered leader, which is what the shirt draws.
+  res = await bids.POST(post('http://localhost/api/bids', {
+    spotId: 'sleeve-left', amountGBP: 20, sponsorName: 'WORDMARK LTD',
+    email: 'w@b.co', logoUrl: TINY_PNG, printName: false,
+  }))
+  json = await res.json()
+  check(
+    'printName:false is stored and surfaced on the leader',
+    json.state?.spots?.find((s: { zoneId: string }) => s.zoneId === 'sleeve-left')?.leader
+      ?.printName === false,
+  )
+
+  res = await bids.POST(post('http://localhost/api/bids', {
+    spotId: 'flank-left', amountGBP: 20, sponsorName: 'Plain Mark',
+    email: 'p@b.co', logoUrl: TINY_PNG,
+  }))
+  json = await res.json()
+  check(
+    'printName defaults to true when omitted',
+    json.state?.spots?.find((s: { zoneId: string }) => s.zoneId === 'flank-left')?.leader
+      ?.printName === true,
+  )
 
   // --- POST /api/supporters ------------------------------------------------
   res = await supporters.POST(

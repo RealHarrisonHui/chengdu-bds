@@ -29,6 +29,13 @@ import { ZONE_BY_ID, type KitVariant, type Zone } from '@/lib/zones'
 interface Props {
   zoneId: string
   logoUrl: string
+  /**
+   * Brand name printed under the artwork, or null when the logo stands alone.
+   *
+   * Passed straight through to `composeKit`, so the swatch shows the same lockup the shirt
+   * would carry — including the fact that adding a name makes the logo smaller.
+   */
+  name?: string | null
 }
 
 /** Squad number drawn on the back panel. Matches useKitTexture's default. */
@@ -107,8 +114,9 @@ function inkLuminance(img: HTMLImageElement): number | null {
   try {
     data = ctx.getImageData(0, 0, SAMPLE, SAMPLE).data
   } catch {
-    // A cross-origin image would taint the canvas. Logos arrive as same-origin data URLs,
-    // so this shouldn't happen — but a thrown SecurityError must not break the preview.
+    // A cross-origin image would taint the canvas. Logos arrive either as `data:` URLs
+    // from the upload route or as `blob:` URLs from the free try-on, both same-origin, so
+    // this shouldn't happen — but a thrown SecurityError must not break the preview.
     return null
   }
 
@@ -138,11 +146,13 @@ function KitSwatch({
   variant,
   zone,
   logo,
+  name,
 }: {
   variant: KitVariant
   zone: Zone
   /** Null until the logo decodes; the fabric still renders, so there's no layout jump. */
   logo: HTMLImageElement | null
+  name: string | null
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
 
@@ -164,7 +174,7 @@ function KitSwatch({
     composeKit(actx, {
       variant,
       squadNumber: PREVIEW_SQUAD_NUMBER,
-      zones: new Map([[zone.id, { zoneId: zone.id, image: logo, name: null }]]),
+      zones: new Map([[zone.id, { zoneId: zone.id, image: logo, name }]]),
       // Hints and the focus outline are page furniture, not print. A dashed rectangle in
       // the preview would read as part of the artwork.
       showHints: false,
@@ -196,7 +206,7 @@ function KitSwatch({
     // Release the scratch atlas rather than waiting for GC to notice 16MB.
     atlas.width = 0
     atlas.height = 0
-  }, [variant, zone, logo])
+  }, [variant, zone, logo, name])
 
   return (
     <figure className="m-0 min-w-0 flex-1">
@@ -215,7 +225,7 @@ function KitSwatch({
   )
 }
 
-export function ZonePreview({ zoneId, logoUrl }: Props) {
+export function ZonePreview({ zoneId, logoUrl, name = null }: Props) {
   const zone = ZONE_BY_ID[zoneId]
   // Held together with the URL it describes, so a previous logo's verdict is never shown
   // against a newer one, and so nothing is set synchronously in the effect body.
@@ -265,8 +275,18 @@ export function ZonePreview({ zoneId, logoUrl }: Props) {
       </div>
 
       <div className="mt-1.5 flex gap-3">
-        <KitSwatch variant="outfield" zone={zone} logo={current?.img ?? null} />
-        <KitSwatch variant="keeper" zone={zone} logo={current?.img ?? null} />
+        <KitSwatch
+          variant="outfield"
+          zone={zone}
+          logo={current?.img ?? null}
+          name={name}
+        />
+        <KitSwatch
+          variant="keeper"
+          zone={zone}
+          logo={current?.img ?? null}
+          name={name}
+        />
       </div>
 
       {current && current.lowContrastOn.length > 0 && (

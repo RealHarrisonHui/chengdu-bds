@@ -9,7 +9,7 @@ import { panelAtUv, uvToPanelLocal } from '@/lib/kit/atlas'
 import { KIT_COLOURS } from '@/lib/kit/pattern'
 import { ZONES, type KitVariant } from '@/lib/zones'
 import type { SpotState } from '@/lib/types'
-import { useKitTexture } from './useKitTexture'
+import { useKitTexture, type KitPreview } from './useKitTexture'
 import { SpotPins } from './SpotPins'
 
 /**
@@ -74,6 +74,27 @@ function DragHint({ visible }: { visible: boolean }) {
           <circle cx="12" cy="12" r="3.2" />
         </svg>
         Drag to rotate
+      </span>
+    </div>
+  )
+}
+
+/**
+ * Standing banner while try-on mode is on.
+ *
+ * Separate from `DragHint`, which retires once the visitor rotates the shirt. This one has
+ * to persist: try-on mode changes what clicking a spot *does*, and an instruction that
+ * faded out would leave the viewer in a silently different state. It sits bottom-centre and
+ * takes no pointer events, so it never blocks the zones it is describing.
+ */
+function TryOnBanner() {
+  return (
+    <div
+      aria-hidden
+      className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3"
+    >
+      <span className="flex items-center gap-1.5 rounded-full border border-amber-400/60 bg-amber-50/95 px-3 py-1.5 text-center text-xs font-semibold text-amber-900 shadow-sm backdrop-blur">
+        Try-on mode — click any spot to place your logo, free
       </span>
     </div>
   )
@@ -196,6 +217,8 @@ interface KitMeshProps {
   squadNumber: string
   showHints: boolean
   focusZoneId: string | null
+  /** Free try-on entries: drawn on the texture only, never added to `spots`. */
+  previews: KitPreview[]
   /** Zone under the pointer right now. Drives the hover label. */
   hoveredZoneId: string | null
   onZoneHover: (zoneId: string | null) => void
@@ -208,6 +231,7 @@ function KitMesh({
   squadNumber,
   showHints,
   focusZoneId,
+  previews,
   hoveredZoneId,
   onZoneHover,
   onZoneClick,
@@ -233,6 +257,7 @@ function KitMesh({
     squadNumber,
     showHints,
     focusZoneId,
+    previews,
   })
 
   const material = useMemo(
@@ -301,6 +326,22 @@ export interface KitViewerProps {
   showHints?: boolean
   squadNumber?: string
   className?: string
+  /**
+   * Free try-on entries — a logo or a name per zone.
+   *
+   * Reaches the texture only — see `useKitTexture`. Nothing about the auction changes, so
+   * the pins and the spot list keep telling the truth while a visitor's own artwork is on
+   * the shirt.
+   */
+  previews?: KitPreview[]
+  /**
+   * Try-on mode. Turns the header button into an active state and swaps the hint copy.
+   *
+   * The viewer doesn't own this: clicking a spot opens a different dialog depending on it,
+   * which is the page's decision, so the flag and its toggle live above.
+   */
+  tryOnMode?: boolean
+  onTryOnModeChange?: (on: boolean) => void
 }
 
 export function KitViewer({
@@ -312,6 +353,9 @@ export function KitViewer({
   showHints = true,
   squadNumber = '9',
   className,
+  previews = [],
+  tryOnMode = false,
+  onTryOnModeChange,
 }: KitViewerProps) {
   const [hovered, setHovered] = useState<string | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -352,6 +396,7 @@ export function KitViewer({
             squadNumber={squadNumber}
             showHints={showHints}
             focusZoneId={focusZoneId ?? hovered}
+            previews={previews}
             hoveredZoneId={hovered}
             onZoneHover={setHovered}
             onZoneClick={(z) => onZoneClick?.(z)}
@@ -383,7 +428,44 @@ export function KitViewer({
         <OpeningDrift controlsRef={controlsRef} />
       </Canvas>
 
-      <DragHint visible={dragHintVisible} />
+      {/* While try-on mode is on its banner replaces the drag hint, so the two never stack. */}
+      {tryOnMode ? <TryOnBanner /> : <DragHint visible={dragHintVisible} />}
+
+      {/* Try-on toggle, top right.
+          Deliberately a labelled button rather than an icon: this mode is the feature most
+          visitors don't know exists, and "See your logo" states the benefit where a camera
+          or eye glyph would need decoding. `aria-pressed` carries the on/off state for
+          assistive tech, and the amber fill makes it obvious at a glance which mode is
+          live. */}
+      {onTryOnModeChange && (
+        <div className="absolute right-3 top-3">
+          <button
+            type="button"
+            onClick={() => onTryOnModeChange(!tryOnMode)}
+            aria-pressed={tryOnMode}
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold shadow-sm backdrop-blur transition ${
+              tryOnMode
+                ? 'border-amber-400 bg-amber-400 text-amber-950'
+                : 'border-line bg-surface/90 text-foreground hover:bg-surface'
+            }`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="h-3.5 w-3.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden
+            >
+              {/* A shirt outline: the thing your logo goes on. */}
+              <path d="M8 3 4 5.5V10l2.5 1V21h11V11L20 10V5.5L16 3l-4 2.5L8 3Z" />
+            </svg>
+            {tryOnMode ? 'Try-on on' : 'See your logo'}
+          </button>
+        </div>
+      )}
 
       {/* Kit toggle. One spot buys both kits, so this is a preview, not a choice. */}
       <div className="absolute left-3 top-3 flex rounded-full border border-line bg-surface/90 p-0.5 shadow-sm backdrop-blur">

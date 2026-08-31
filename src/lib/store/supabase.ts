@@ -53,6 +53,8 @@ interface SponsorRow {
   name: string
   url: string | null
   logo_url: string | null
+  /** See Sponsor.printName. Added by supabase/migrations/0002_print_name.sql. */
+  print_name: boolean
   hidden: boolean
   created_at: string
 }
@@ -80,6 +82,9 @@ function toSponsor(r: SponsorRow): Sponsor {
     name: r.name,
     url: r.url,
     logoUrl: r.logo_url,
+    // Defaulted rather than assumed present: a project still on migration 0001 has no such
+    // column, and printing the name is the safe reading of a missing preference.
+    printName: r.print_name ?? true,
     hidden: r.hidden,
     createdAt: r.created_at,
   }
@@ -181,6 +186,7 @@ export async function placeBid(input: PlaceBidInput): Promise<BidResult> {
     p_logo_url: input.logoUrl ?? null,
     p_email: input.email ?? '',
     p_deposit_pence: depositForPence(input.amount),
+    p_print_name: input.printName !== false,
   })
 
   if (error) {
@@ -193,6 +199,31 @@ export async function placeBid(input: PlaceBidInput): Promise<BidResult> {
         message: 'Someone bid at the same moment. Try again.',
       }
     }
+
+    // The project is still on migration 0001, whose place_bid has no p_print_name. Retry
+    // without it so bidding keeps working on a database that hasn't been migrated yet —
+    // the print preference is simply not recorded until 0002 is applied.
+    //
+    // PGRST202 is "no function matching those arguments". Matched on that rather than on
+    // the message text, which is not a stable contract.
+    if (error.code === 'PGRST202') {
+      console.warn(
+        '[store] place_bid has no p_print_name — apply supabase/migrations/0002_print_name.sql. ' +
+          'Bidding continues, but "logo already includes my name" will not be saved.',
+      )
+      const legacy = await sb().rpc('place_bid', {
+        p_spot_id: input.spotId,
+        p_amount_pence: input.amount,
+        p_sponsor_name: input.sponsorName ?? '',
+        p_sponsor_url: input.sponsorUrl ?? null,
+        p_logo_url: input.logoUrl ?? null,
+        p_email: input.email ?? '',
+        p_deposit_pence: depositForPence(input.amount),
+      })
+      if (legacy.error) fail('place_bid', legacy.error)
+      return legacy.data as BidResult
+    }
+
     fail('place_bid', error)
   }
 
@@ -222,7 +253,7 @@ export async function getAuctionState(): Promise<AuctionState> {
       .select('id, spot_id, sponsor_id, amount_pence, deposit_pence, hold_id, status, created_at')
       .neq('status', 'void')
       .order('created_at', { ascending: false }),
-    client.from('sponsors').select('id, name, url, logo_url, hidden, created_at'),
+    client.from('sponsors').select('*'),
     client
       .from('supporters')
       .select('id, tier_id, name, logo_url, amount_pence, hidden, created_at')
@@ -278,6 +309,7 @@ export async function getAuctionState(): Promise<AuctionState> {
             name: visible.name,
             url: visible.url,
             logoUrl: visible.logoUrl,
+            printName: visible.printName,
           }
         : null,
     }
@@ -391,7 +423,7 @@ export async function listSponsorsForAdmin() {
   const [sponsorsRes, bidsRes] = await Promise.all([
     client
       .from('sponsors')
-      .select('id, name, url, logo_url, hidden, created_at')
+      .select('*')
       .order('created_at', { ascending: false }),
     client
       .from('bids')
@@ -491,7 +523,7 @@ export async function winnersCsv(): Promise<string> {
       .from('bids')
       .select('spot_id, sponsor_id, amount_pence, status')
       .in('status', ['leading', 'won']),
-    client.from('sponsors').select('id, name, url, logo_url, hidden, created_at'),
+    client.from('sponsors').select('*'),
   ])
   if (bidsRes.error) fail('csv bids read', bidsRes.error)
   if (sponsorsRes.error) fail('csv sponsors read', sponsorsRes.error)
@@ -503,7 +535,19 @@ export async function winnersCsv(): Promise<string> {
     Pick<BidRow, 'spot_id' | 'sponsor_id' | 'amount_pence' | 'status'>
   >
 
-  const rows = [['spot', 'tier', 'sponsor', 'url', 'logo_url', 'amount_gbp', 'status']]
+  const rows = [
+    [
+      'spot',
+      'tier',
+      'sponsor',
+      'url',
+      'logo_url',
+      // The print shop needs this: it decides whether the name is set beneath the artwork.
+      'print_name_under_logo',
+      'amount_gbp',
+      'status',
+    ],
+  ]
   for (const zone of ZONES) {
     const bid = bids.find((b) => b.spot_id === zone.id)
     if (!bid) continue
@@ -515,6 +559,8 @@ export async function winnersCsv(): Promise<string> {
       sponsor.name,
       sponsor.url ?? '',
       sponsor.logoUrl ?? '',
+      // No logo means the name is the print, so it is always set.
+      sponsor.logoUrl && !sponsor.printName ? 'no' : 'yes',
       (bid.amount_pence / 100).toFixed(2),
       bid.status,
     ])

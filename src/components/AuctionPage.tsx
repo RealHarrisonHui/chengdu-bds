@@ -13,7 +13,7 @@
  */
 
 import dynamic from 'next/dynamic'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { CAMPAIGN, formatGBP } from '@/lib/config'
 import { SUPPORTER_TIERS } from '@/lib/zones'
 import type { KitVariant } from '@/lib/zones'
@@ -25,6 +25,7 @@ import { HeroStats } from './HeroStats'
 import { GoalMeter, HeroGoalMeter } from './Progress'
 import { HowItWorks } from './HowItWorks'
 import { SiteNav } from './SiteNav'
+import { TryOnDialog, type TryOnDraft } from './TryOnDialog'
 import { useAuction, type LiveAuction } from './useAuction'
 
 // The viewer pulls in three.js, so keep it out of the initial bundle and off the
@@ -44,12 +45,93 @@ const KitViewer = dynamic(
 export function AuctionPage({ initial }: { initial: LiveAuction }) {
   const { state, apply, stale } = useAuction(initial)
   const [variant, setVariant] = useState<KitVariant>('outfield')
-  const [selected, setSelected] = useState<string | null>(null)
   const [hovered, setHovered] = useState<string | null>(null)
 
-  const selectedSpot = useMemo(
-    () => state.spots.find((s) => s.zoneId === selected) ?? null,
-    [state.spots, selected],
+  /**
+   * Which dialog is open, and for which spot.
+   *
+   * One piece of state rather than a zone id plus a mode flag, because the kind is decided
+   * at click time and then has to stay put: the try-on dialog can hand over to the bid form
+   * for the same spot, and that must not depend on try-on mode still being on.
+   */
+  const [dialog, setDialog] = useState<
+    { kind: 'bid' | 'tryOn'; zoneId: string } | null
+  >(null)
+
+  /** Try-on mode: clicking a spot previews rather than bids. */
+  const [tryOnMode, setTryOnMode] = useState(false)
+
+  /**
+   * Free try-ons, keyed by zone, so several spots can be tried at once.
+   *
+   * Lives only in this tab — see TryOnDialog. Nothing is uploaded until an actual bid.
+   */
+  const [tryOns, setTryOns] = useState<Map<string, TryOnDraft>>(new Map())
+
+  /**
+   * Replace one zone's try-on, releasing the blob URL it displaces.
+   *
+   * Revoked here, on the explicit user action, rather than in an effect cleanup keyed on the
+   * URL. That pattern looks tidier but breaks under React StrictMode, which mounts effects
+   * twice in development: the first cleanup would revoke a URL the second mount cannot
+   * recreate, leaving a dead image. (useKitTexture carries a note about the same hazard.)
+   * URLs still held at page teardown are freed with the document.
+   */
+  const applyTryOn = useCallback((draft: TryOnDraft) => {
+    setTryOns((prev) => {
+      const previous = prev.get(draft.zoneId)
+      // Same zone, new artwork: release the URL being displaced.
+      if (previous && previous.url !== draft.url) {
+        URL.revokeObjectURL(previous.url)
+      }
+      const next = new Map(prev)
+      next.set(draft.zoneId, draft)
+      return next
+    })
+  }, [])
+
+  const clearTryOn = useCallback((zoneId: string) => {
+    setTryOns((prev) => {
+      const previous = prev.get(zoneId)
+      if (!previous) return prev
+      URL.revokeObjectURL(previous.url)
+      const next = new Map(prev)
+      next.delete(zoneId)
+      return next
+    })
+  }, [])
+
+  /**
+   * Turning the mode off clears every try-on.
+   *
+   * Deliberate: with previews left on the shirt while the mode is off, the model would be
+   * showing artwork nobody bought next to a spot list saying otherwise. The mode owns its
+   * previews, so switching it off returns the kit to the real auction.
+   */
+  const toggleTryOnMode = useCallback((on: boolean) => {
+    setTryOnMode(on)
+    if (!on) {
+      setTryOns((prev) => {
+        for (const draft of prev.values()) URL.revokeObjectURL(draft.url)
+        return new Map()
+      })
+    }
+  }, [])
+
+  /** What the texture draws on top of the live auction. */
+  const previews = useMemo(
+    () =>
+      [...tryOns.values()].map((d) => ({
+        zoneId: d.zoneId,
+        logoUrl: d.url,
+        name: d.name,
+      })),
+    [tryOns],
+  )
+
+  const dialogSpot = useMemo(
+    () => state.spots.find((s) => s.zoneId === dialog?.zoneId) ?? null,
+    [state.spots, dialog],
   )
 
   const visibleSupporters = state.supporters.filter((s) => !s.hidden)
@@ -125,13 +207,40 @@ export function AuctionPage({ initial }: { initial: LiveAuction }) {
               spots={state.spots}
               variant={variant}
               onVariantChange={setVariant}
-              onZoneClick={setSelected}
+              // The mode decides what a spot click means, which is why the flag lives here
+              // rather than inside the viewer.
+              onZoneClick={(zoneId) =>
+                setDialog({ kind: tryOnMode ? 'tryOn' : 'bid', zoneId })
+              }
               focusZoneId={hovered}
+              previews={previews}
+              tryOnMode={tryOnMode}
+              onTryOnModeChange={toggleTryOnMode}
               className="aspect-square w-full"
             />
+            {/* The caption tracks the mode, because in try-on mode the prices on the pins
+                are no longer what a click is about. */}
             <p className="mt-2 text-center text-xs text-muted">
-              Pins show the current price — dashed outlines on the shirt are still free.
-              One spot covers both the outfield and keeper kit.
+              {tryOnMode ? (
+                <>
+                  Try-on mode is on — click any spot to see your logo or name there, free.
+                  Nothing is saved, and turning it off clears the shirt.
+                </>
+              ) : (
+                <>
+                  Pins show the current price — dashed outlines on the shirt are still free.
+                  One spot covers both the outfield and keeper kit. Want to see your logo on
+                  it first? Use{' '}
+                  <button
+                    type="button"
+                    onClick={() => toggleTryOnMode(true)}
+                    className="font-semibold text-foreground underline decoration-line underline-offset-2 hover:decoration-foreground"
+                  >
+                    See your logo
+                  </button>{' '}
+                  above the shirt.
+                </>
+              )}
               {stale ? ' · reconnecting…' : ''}
             </p>
           </div>
@@ -155,7 +264,7 @@ export function AuctionPage({ initial }: { initial: LiveAuction }) {
                 key={spot.zoneId}
                 spot={spot}
                 bids={bidsBySpot.get(spot.zoneId) ?? []}
-                onSelect={setSelected}
+                onSelect={(zoneId) => setDialog({ kind: 'bid', zoneId })}
                 onHover={setHovered}
                 active={hovered === spot.zoneId}
               />
@@ -233,11 +342,40 @@ export function AuctionPage({ initial }: { initial: LiveAuction }) {
         </div>
       </footer>
 
-      {selectedSpot && (
+      {dialogSpot && dialog?.kind === 'bid' && (
         <BidDialog
-          spot={selectedSpot}
-          onClose={() => setSelected(null)}
+          spot={dialogSpot}
+          onClose={() => setDialog(null)}
           onBid={apply}
+          // A try-on always carries artwork, so this is present whenever the visitor
+          // previewed this particular zone. A draft with no name is one where "my logo
+          // already includes my brand name" was ticked, so that choice carries over rather
+          // than being asked a second time.
+          initialLogo={(() => {
+            const draft = tryOns.get(dialogSpot.zoneId)
+            if (!draft) return undefined
+            return {
+              url: draft.url,
+              file: draft.file,
+              nameInLogo: draft.name === null,
+            }
+          })()}
+        />
+      )}
+
+      {dialogSpot && dialog?.kind === 'tryOn' && (
+        <TryOnDialog
+          spot={dialogSpot}
+          initial={tryOns.get(dialogSpot.zoneId) ?? null}
+          onClose={() => setDialog(null)}
+          onApply={applyTryOn}
+          onClear={() => {
+            clearTryOn(dialogSpot.zoneId)
+            setDialog(null)
+          }}
+          // Hand over to the real form for the same spot. The try-on stays on the shirt, so
+          // the artwork is already there when the bid dialog opens.
+          onBid={() => setDialog({ kind: 'bid', zoneId: dialogSpot.zoneId })}
         />
       )}
     </>

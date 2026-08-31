@@ -126,6 +126,13 @@ export interface PlaceBidInput {
   sponsorUrl?: string | null
   logoUrl?: string | null
   email: string
+  /**
+   * Print the sponsor's name under their logo. Defaults to true.
+   *
+   * False when their artwork already includes the name — see Sponsor.printName. Ignored
+   * when there is no logo, since the name is then all there is to draw.
+   */
+  printName?: boolean
 }
 
 export function placeBid(input: PlaceBidInput): Promise<BidResult> {
@@ -209,6 +216,7 @@ export function placeBid(input: PlaceBidInput): Promise<BidResult> {
       name: input.sponsorName.trim().slice(0, 80),
       url: input.sponsorUrl?.trim() || null,
       logoUrl: input.logoUrl?.trim() || null,
+      printName: input.printName !== false,
       hidden: false,
       createdAt: new Date(now).toISOString(),
     }
@@ -283,6 +291,7 @@ export function getAuctionState(): AuctionState {
             name: visible.name,
             url: visible.url,
             logoUrl: visible.logoUrl,
+            printName: visible.printName,
           }
         : null,
     }
@@ -443,7 +452,17 @@ export function getSettings() {
 export function winnersCsv(): string {
   const d = db()
   const rows = [
-    ['spot', 'tier', 'sponsor', 'url', 'logo_url', 'amount_gbp', 'status'],
+    [
+      'spot',
+      'tier',
+      'sponsor',
+      'url',
+      'logo_url',
+      // The print shop needs this: it decides whether the name is set beneath the artwork.
+      'print_name_under_logo',
+      'amount_gbp',
+      'status',
+    ],
   ]
   for (const zone of ZONES) {
     const bid = leadingBid(zone.id)
@@ -456,6 +475,8 @@ export function winnersCsv(): string {
       sponsor.name,
       sponsor.url ?? '',
       sponsor.logoUrl ?? '',
+      // No logo means the name is the print, so it is always set.
+      sponsor.logoUrl && !sponsor.printName ? 'no' : 'yes',
       (bid.amount / 100).toFixed(2),
       bid.status,
     ])
@@ -487,6 +508,7 @@ export function seedDemoData() {
       name,
       url: null,
       logoUrl: null,
+      printName: true,
       hidden: false,
       createdAt: new Date().toISOString(),
     }

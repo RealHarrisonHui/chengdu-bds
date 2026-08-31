@@ -30,6 +30,9 @@ export async function POST(req: Request) {
   const email = typeof b.email === 'string' ? b.email : ''
   const sponsorUrl = typeof b.sponsorUrl === 'string' ? b.sponsorUrl : null
   const logoUrl = typeof b.logoUrl === 'string' ? b.logoUrl : null
+  // Defaults to printing the name: that is the safe reading of a missing preference, and it
+  // matches the column default in supabase/migrations/0002_print_name.sql.
+  const printName = b.printName !== false
 
   if (!spotId || !Number.isFinite(amountPounds) || amountPounds <= 0) {
     return NextResponse.json(
@@ -42,6 +45,15 @@ export async function POST(req: Request) {
   if (Math.abs(amountPounds * 100 - amount) > 0.001) {
     return NextResponse.json(
       { ok: false, code: 'invalid', message: 'Bids can be in whole pence only.' },
+      { status: 400 },
+    )
+  }
+  // Artwork is required, and enforced here rather than only in the form. A logo-less bid
+  // would leave the club with a won spot it cannot print as previewed, and the dialog's
+  // gating is trivially bypassable by posting directly.
+  if (!logoUrl) {
+    return NextResponse.json(
+      { ok: false, code: 'invalid', message: 'Upload a logo to bid.' },
       { status: 400 },
     )
   }
@@ -59,6 +71,7 @@ export async function POST(req: Request) {
     sponsorUrl,
     logoUrl,
     email,
+    printName,
   })
 
   if (!result.ok) {

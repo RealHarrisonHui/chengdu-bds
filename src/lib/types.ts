@@ -11,6 +11,16 @@ export interface Sponsor {
   url: string | null
   /** Public URL of the uploaded logo, or null for a name-only entry. */
   logoUrl: string | null
+  /**
+   * Print `name` beneath the logo on the kit.
+   *
+   * False when the sponsor's artwork already spells out their brand, in which case the
+   * logo prints alone at full size. Stored rather than inferred, because it is the
+   * sponsor's own judgement about their artwork and it decides what gets printed.
+   *
+   * Irrelevant when `logoUrl` is null — the name is drawn on its own regardless.
+   */
+  printName: boolean
   /** Hidden by an admin: stays in the data, vanishes from the kit and the page. */
   hidden: boolean
   createdAt: string
@@ -60,6 +70,8 @@ export interface SpotState {
     name: string
     url: string | null
     logoUrl: string | null
+    /** Whether `name` is printed under the logo. See Sponsor.printName. */
+    printName: boolean
   } | null
 }
 

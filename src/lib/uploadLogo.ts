@@ -114,6 +114,78 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
 }
 
 /**
+ * Raster types the kit compositor can draw.
+ *
+ * Mirrors `SIGNATURES` in src/app/api/upload/route.ts, including its exclusion of SVG —
+ * a preview that accepted a format the server later rejects would be a lie.
+ */
+const MAGIC: Array<{ mime: string; test: (b: Uint8Array) => boolean }> = [
+  {
+    mime: 'image/png',
+    test: (b) =>
+      b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  },
+  {
+    mime: 'image/jpeg',
+    test: (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  },
+  {
+    mime: 'image/webp',
+    test: (b) => {
+      if (b.length < 12) return false
+      const ascii = (from: number, to: number) =>
+        String.fromCharCode(...b.slice(from, to))
+      return ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP'
+    },
+  },
+]
+
+/**
+ * Identify a file by its leading bytes rather than its declared MIME type.
+ *
+ * `File.type` comes from the OS and is empty for some drag sources and forgeable in
+ * general, so sniffing is both more permissive (a real PNG with no type still works) and
+ * stricter (an `.svg` renamed to `.png` is caught) than trusting it.
+ */
+async function sniffImageType(file: File): Promise<string | null> {
+  const head = new Uint8Array(await file.slice(0, 12).arrayBuffer())
+  return MAGIC.find((m) => m.test(head))?.mime ?? null
+}
+
+/** Same ceiling the upload route enforces, so preview-only users get the same answer. */
+const MAX_FILE_BYTES = 2 * 1024 * 1024
+
+export interface LocalLogo {
+  /** Blob URL, valid only for this document. Revoke it when you're done. */
+  url: string
+  /** The shrunk file, ready to hand to `uploadLogo` if the visitor goes on to bid. */
+  file: File
+}
+
+/**
+ * Prepare a logo for on-device preview. Nothing is uploaded.
+ *
+ * This is the whole mechanism behind the free try-on: the image is decoded, shrunk and
+ * handed back as a blob URL, so it exists only in this tab's memory. There is no request,
+ * no row, and no file anywhere — a refresh drops it, which is exactly the promise the UI
+ * makes. It also means someone can see their brand on the shirt without giving us an email
+ * address, which is the point.
+ *
+ * Returns the shrunk `File` alongside the URL so that if they do decide to bid, the same
+ * bytes go up rather than the original being re-processed.
+ */
+export async function localLogoPreview(file: File): Promise<LocalLogo> {
+  if (file.size === 0) throw new Error('That file is empty.')
+  if (file.size > MAX_FILE_BYTES) throw new Error('Logo must be under 2 MB.')
+
+  const sniffed = await sniffImageType(file)
+  if (!sniffed) throw new Error('Upload a PNG, JPG or WebP image.')
+
+  const prepared = await shrink(file)
+  return { url: URL.createObjectURL(prepared), file: prepared }
+}
+
+/**
  * Upload a logo and return the URL to draw on the kit.
  *
  * Throws with a human-readable message on any failure, so callers can put `e.message`
