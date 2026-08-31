@@ -26,6 +26,8 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
 
   useEffect(() => {
     firstFieldRef.current?.focus()
+  }, [])
+  useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose()
     }
