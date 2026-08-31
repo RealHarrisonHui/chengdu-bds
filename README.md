@@ -45,14 +45,31 @@ the mechanism that actually matters once more than one server instance can be ha
 bids.
 
 ```bash
-npm test               # geometry + auction logic + Supabase checks + route checks
-npm run check:supabase # just the Supabase suite — skips cleanly with no credentials set
+npm test               # geometry + auction logic — safe to run any time, touches no database
+npm run test:db        # database-backed checks — DESTRUCTIVE, see below
 npm run prepare:model  # regenerate public/models/kit-shirt.glb from assets/
 npm run build
 ```
 
-`check:supabase` and `check:routes` are destructive — they wipe auction rows in whatever
-project the environment points at. Point them at a dev project, never production.
+`test:db` (`check:supabase` + `check:routes`) **deletes every row** in `bids`, `sponsors`,
+`supporters` and `payment_events`, and resets `settings` to defaults. It is only safe
+against a throwaway database.
+
+These were briefly part of `npm test`, which was a mistake worth recording: `loadEnvConfig`
+reads `.env.local` automatically, so once real credentials existed there, a routine
+`npm test` wiped the live project. Guarding on `NODE_ENV !== 'production'` did not help —
+a laptop pointed at the live database still has `NODE_ENV` unset.
+
+So `scripts/guard.ts` now guards on **which host is targeted**, not on `NODE_ENV`. Anything
+that isn't localhost or a private address is refused outright:
+
+```bash
+npm run test:db                                    # refused against a remote host
+ALLOW_DESTRUCTIVE_DB_TESTS=yes npm run test:db      # explicit opt-in, wipes the target
+```
+
+To run them safely, point `NEXT_PUBLIC_SUPABASE_URL` at a local Postgres or a separate
+development Supabase project.
 
 ## How it works
 

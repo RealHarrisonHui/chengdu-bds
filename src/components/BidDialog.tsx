@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { CAMPAIGN, depositForPence, formatGBP } from '@/lib/config'
 import { uploadLogo } from '@/lib/uploadLogo'
+import { ZonePreview } from './kit/ZonePreview'
 import type { AuctionState, SpotState } from '@/lib/types'
 
 interface Props {
@@ -230,12 +231,13 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
                   className="block w-full text-sm text-muted file:mr-3 file:rounded-lg file:border-0 file:bg-stone-200 file:px-3 file:py-2 file:text-sm file:text-foreground hover:file:bg-stone-300"
                 />
                 {logoUrl && (
-                  /* eslint-disable-next-line @next/next/no-img-element */
-                  <img
-                    src={logoUrl}
-                    alt="Your logo"
-                    className="h-10 w-10 shrink-0 rounded bg-white object-contain p-1"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setLogoUrl(null)}
+                    className="shrink-0 rounded-lg border border-line px-2.5 py-1.5 text-xs text-muted hover:bg-stone-200 hover:text-foreground"
+                  >
+                    Remove
+                  </button>
                 )}
               </div>
               <p className="mt-1 text-xs text-muted">
@@ -243,6 +245,7 @@ export function BidDialog({ spot, onClose, onBid }: Props) {
                   ? 'Uploading…'
                   : 'PNG, JPG or WebP, under 2 MB. No logo? We’ll print your name instead.'}
               </p>
+              {logoUrl && <ZonePreview zoneId={spot.zoneId} logoUrl={logoUrl} />}
             </div>
 
             <div className="mt-4 rounded-xl border border-line bg-surface p-3 text-xs text-muted">

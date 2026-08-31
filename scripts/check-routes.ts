@@ -11,6 +11,7 @@
  */
 
 import { loadEnvConfig } from '@next/env'
+import { assertDestructiveTargetAllowed } from './guard'
 
 loadEnvConfig(process.cwd())
 
@@ -35,10 +36,8 @@ async function main() {
   const { storeBackend, __resetDb } = await import('../src/lib/store')
   console.log(`\nroutes (backend: ${storeBackend}):`)
 
-  if (process.env.NODE_ENV === 'production') {
-    console.error('Refusing to run destructive checks with NODE_ENV=production.')
-    process.exit(1)
-  }
+  // Same host-based guard as check:supabase — this calls __resetDb() twice.
+  assertDestructiveTargetAllowed('check:routes')
   await __resetDb()
 
   const auction = await import('../src/app/api/auction/route')

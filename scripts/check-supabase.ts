@@ -16,6 +16,7 @@
  */
 
 import { loadEnvConfig } from '@next/env'
+import { assertDestructiveTargetAllowed } from './guard'
 
 loadEnvConfig(process.cwd())
 
@@ -30,10 +31,10 @@ if (!configured) {
   process.exit(0)
 }
 
-if (process.env.NODE_ENV === 'production') {
-  console.error('Refusing to run destructive checks with NODE_ENV=production.')
-  process.exit(1)
-}
+// Guards on which HOST is targeted, not on NODE_ENV. NODE_ENV is unset on a laptop even
+// when .env.local points at the live project, which is exactly how this script once wiped
+// a real database. See scripts/guard.ts.
+assertDestructiveTargetAllowed('check:supabase')
 
 let failures = 0
 let checks = 0
