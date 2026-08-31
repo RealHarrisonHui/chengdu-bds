@@ -12,7 +12,8 @@ interface AdminSponsor {
   spotId: string | null
   spotLabel: string | null
   amount: number
-  status: string
+  /** True while this sponsor holds the spot. Both stores return this; `status` never existed. */
+  leading: boolean
   createdAt: string
 }
 
@@ -32,7 +33,15 @@ interface AdminData {
   storeBackend: 'supabase' | 'memory'
 }
 
-export function AdminPanel() {
+/**
+ * @param configured Whether ADMIN_PASSWORD is set on the server.
+ *
+ * Passed in because the panel is a client component and cannot read the variable itself.
+ * Without it the sign-in screen told everyone to "set ADMIN_PASSWORD to enable this page"
+ * even when it was already set — an instruction that read as a failure to the one person
+ * who had configured it correctly.
+ */
+export function AdminPanel({ configured = true }: { configured?: boolean }) {
   const [authed, setAuthed] = useState(false)
   const [password, setPassword] = useState('')
   const [data, setData] = useState<AdminData | null>(null)
@@ -94,7 +103,9 @@ export function AdminPanel() {
       >
         <h1 className="text-lg font-medium text-foreground">Admin</h1>
         <p className="mt-1 text-sm text-muted">
-          Set ADMIN_PASSWORD in the environment to enable this page.
+          {configured
+            ? 'Enter the organiser password.'
+            : 'Set ADMIN_PASSWORD in the environment to enable this page.'}
         </p>
         <input
           type="password"

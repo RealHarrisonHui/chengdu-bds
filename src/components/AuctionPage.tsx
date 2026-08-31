@@ -236,7 +236,7 @@ export function AuctionPage({ initial }: { initial: LiveAuction }) {
                     onClick={() => toggleTryOnMode(true)}
                     className="font-semibold text-foreground underline decoration-line underline-offset-2 hover:decoration-foreground"
                   >
-                    See your logo
+                    Try it free
                   </button>{' '}
                   above the shirt.
                 </>

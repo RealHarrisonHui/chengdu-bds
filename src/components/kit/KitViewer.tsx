@@ -433,10 +433,18 @@ export function KitViewer({
 
       {/* Try-on toggle, top right.
           Deliberately a labelled button rather than an icon: this mode is the feature most
-          visitors don't know exists, and "See your logo" states the benefit where a camera
-          or eye glyph would need decoding. `aria-pressed` carries the on/off state for
-          assistive tech, and the amber fill makes it obvious at a glance which mode is
-          live. */}
+          visitors don't know exists, and a camera or eye glyph would need decoding.
+
+          "free" is on the button rather than only in the banner below, because the banner is
+          only visible *after* the mode is on. Before clicking, this button is the sole thing
+          a visitor sees, and it sits among bid amounts and a countdown — so the unspoken
+          question is whether this costs or commits them to anything. It costs nothing to
+          answer here: at 102px this is narrower than the "See your logo" it replaced.
+
+          The label is identical in both states. An earlier version read "See your logo" when
+          off and "Try-on on" when on, which mixed an invitation with a state readout (and
+          stuttered on "on…on"). State is carried by the amber fill and `aria-pressed`, plus
+          the banner, so the text has no need to move. */}
       {onTryOnModeChange && (
         <div className="absolute right-3 top-3">
           <button
@@ -462,7 +470,7 @@ export function KitViewer({
               {/* A shirt outline: the thing your logo goes on. */}
               <path d="M8 3 4 5.5V10l2.5 1V21h11V11L20 10V5.5L16 3l-4 2.5L8 3Z" />
             </svg>
-            {tryOnMode ? 'Try-on on' : 'See your logo'}
+            Try it free
           </button>
         </div>
       )}
