@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { CAMPAIGN, depositForPence, formatGBP } from '@/lib/config'
 import { uploadLogo } from '@/lib/uploadLogo'
@@ -61,7 +61,17 @@ export function BidDialog({ spot, onClose, onBid, initialLogo }: Props) {
   const [clientSecret, setClientSecret] = useState<string | null>(null)
   const [publishableKey, setPublishableKey] = useState<string | null>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
+  const paySectionRef = useRef<HTMLDivElement>(null)
   const firstFieldRef = useRef<HTMLInputElement>(null)
+
+  const scrollPayIntoView = useCallback(() => {
+    const dialog = dialogRef.current
+    if (!dialog) {
+      paySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
+    dialog.scrollTo({ top: dialog.scrollHeight, behavior: 'smooth' })
+  }, [])
 
   useEffect(() => {
     firstFieldRef.current?.focus()
@@ -73,6 +83,11 @@ export function BidDialog({ spot, onClose, onBid, initialLogo }: Props) {
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [onClose])
+
+  useEffect(() => {
+    if (!clientSecret) return
+    scrollPayIntoView()
+  }, [clientSecret, scrollPayIntoView])
 
   const pence = Math.round(Number(amount) * 100)
   const validAmount = Number.isFinite(pence) && pence >= spot.minNextBid
@@ -397,8 +412,8 @@ export function BidDialog({ spot, onClose, onBid, initialLogo }: Props) {
             )}
 
             {clientSecret && publishableKey && paymentIntentId ? (
-              <div className="mt-4">
-                <p className="mb-3 text-sm text-muted">
+              <div ref={paySectionRef} className="mt-4 scroll-mt-4">
+                <p className="mb-3 text-sm font-medium text-foreground">
                   Pay the {formatGBP(deposit)} deposit to place this bid.
                 </p>
                 <CheckoutFields
@@ -408,6 +423,10 @@ export function BidDialog({ spot, onClose, onBid, initialLogo }: Props) {
                   payLabel={`Pay ${formatGBP(deposit)} deposit`}
                   onError={setError}
                   onPaid={() => finishBid(paymentIntentId)}
+                  onReady={() => {
+                    scrollPayIntoView()
+                    window.setTimeout(scrollPayIntoView, 250)
+                  }}
                 />
               </div>
             ) : (

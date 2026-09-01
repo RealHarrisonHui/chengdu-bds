@@ -19,11 +19,13 @@ function stripe(pk: string) {
 function Inner({
   onPaid,
   onError,
+  onReady,
   busyLabel,
   payLabel,
 }: {
   onPaid: () => Promise<void>
   onError: (message: string) => void
+  onReady?: () => void
   busyLabel: string
   payLabel: string
 }) {
@@ -54,7 +56,7 @@ function Inner({
 
   return (
     <div>
-      <PaymentElement />
+      <PaymentElement onReady={onReady} />
       <button
         type="button"
         onClick={() => void pay()}
@@ -72,6 +74,7 @@ export function CheckoutFields({
   publishableKey,
   onPaid,
   onError,
+  onReady,
   busyLabel = 'Paying…',
   payLabel = 'Pay now',
 }: {
@@ -79,6 +82,7 @@ export function CheckoutFields({
   publishableKey: string
   onPaid: () => Promise<void>
   onError: (message: string) => void
+  onReady?: () => void
   busyLabel?: string
   payLabel?: string
 }) {
@@ -101,6 +105,7 @@ export function CheckoutFields({
       <Inner
         onPaid={onPaid}
         onError={onError}
+        onReady={onReady}
         busyLabel={busyLabel}
         payLabel={payLabel}
       />

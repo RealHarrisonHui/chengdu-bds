@@ -8,7 +8,7 @@
 
 import { Resend } from 'resend'
 import { CAMPAIGN, formatGBP } from './config'
-import { contactEmail, emailEnabled, siteUrl } from './runtime'
+import { emailEnabled, siteUrl } from './runtime'
 import type { Pence } from './types'
 
 let cached: Resend | null = null
@@ -34,7 +34,6 @@ async function send(to: string, subject: string, html: string, text: string): Pr
     subject,
     html,
     text,
-    replyTo: contactEmail() ?? undefined,
   })
   if (error) {
     console.error('[email] send failed', error.message, to, subject)
