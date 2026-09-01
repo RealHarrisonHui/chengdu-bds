@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { formatGBP } from '@/lib/config'
 import { uploadLogo } from '@/lib/uploadLogo'
 import { SUPPORTER_TIERS } from '@/lib/zones'
+import { CheckoutFields } from './CheckoutFields'
 
 export function SupportForm({ initialTier }: { initialTier?: string }) {
   const [tierId, setTierId] = useState(
@@ -18,6 +19,10 @@ export function SupportForm({ initialTier }: { initialTier?: string }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState(false)
+  const [acceptedTerms, setAcceptedTerms] = useState(false)
+  const [paymentIntentId, setPaymentIntentId] = useState<string | null>(null)
+  const [clientSecret, setClientSecret] = useState<string | null>(null)
+  const [publishableKey, setPublishableKey] = useState<string | null>(null)
 
   const tier = SUPPORTER_TIERS.find((t) => t.id === tierId)!
 
@@ -30,19 +35,50 @@ export function SupportForm({ initialTier }: { initialTier?: string }) {
     }
   }
 
+  async function finish(intentId: string) {
+    const res = await fetch('/api/supporters', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ paymentIntentId: intentId }),
+    })
+    const json = await res.json()
+    if (!res.ok || !json.ok) throw new Error(json.message ?? 'Something went wrong.')
+    setDone(true)
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    if (paymentIntentId && clientSecret) return
+    if (tier.kind === 'logo' && !logoUrl) {
+      setError('Upload a logo for this tier.')
+      return
+    }
     setBusy(true)
     setError(null)
     try {
-      const res = await fetch('/api/supporters', {
+      const intentRes = await fetch('/api/payments/intent', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ tierId, name, email, logoUrl }),
+        body: JSON.stringify({
+          kind: 'supporter',
+          tierId,
+          name,
+          email,
+          logoUrl,
+          acceptedTerms: true,
+        }),
       })
-      const json = await res.json()
-      if (!res.ok || !json.ok) throw new Error(json.message ?? 'Something went wrong.')
-      setDone(true)
+      const intent = await intentRes.json()
+      if (!intentRes.ok || !intent.ok) {
+        throw new Error(intent.message ?? 'Could not start payment.')
+      }
+      setPaymentIntentId(intent.paymentIntentId)
+      if (intent.mock) {
+        await finish(intent.paymentIntentId)
+        return
+      }
+      setClientSecret(intent.clientSecret)
+      setPublishableKey(intent.publishableKey)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong.')
     } finally {
@@ -163,19 +199,55 @@ export function SupportForm({ initialTier }: { initialTier?: string }) {
         </label>
       )}
 
+      <label className="mt-4 flex cursor-pointer items-start gap-2.5">
+        <input
+          type="checkbox"
+          checked={acceptedTerms}
+          onChange={(e) => setAcceptedTerms(e.target.checked)}
+          className="mt-0.5 h-4 w-4 shrink-0 rounded border-line accent-foreground"
+          required
+        />
+        <span className="text-xs leading-relaxed text-muted">
+          I accept the{' '}
+          <Link href="/terms" className="font-medium text-foreground underline">
+            terms
+          </Link>{' '}
+          and{' '}
+          <Link href="/privacy" className="font-medium text-foreground underline">
+            privacy policy
+          </Link>
+          .
+        </span>
+      </label>
+
       {error && (
         <p role="alert" className="mt-3 rounded-xl bg-red-500/10 p-3 text-sm text-red-300">
           {error}
         </p>
       )}
 
-      <button
-        type="submit"
-        disabled={busy}
-        className="mt-5 w-full rounded-xl bg-foreground px-4 py-3 font-semibold text-white transition hover:bg-stone-700 disabled:opacity-50"
-      >
-        {busy ? 'Processing…' : `Support with ${formatGBP(tier.priceGBP * 100)}`}
-      </button>
+      {clientSecret && publishableKey && paymentIntentId ? (
+        <div className="mt-5">
+          <CheckoutFields
+            clientSecret={clientSecret}
+            publishableKey={publishableKey}
+            busyLabel="Processing…"
+            payLabel={`Pay ${formatGBP(tier.priceGBP * 100)}`}
+            onError={setError}
+            onPaid={() => finish(paymentIntentId)}
+          />
+        </div>
+      ) : (
+        <button
+          type="submit"
+          disabled={busy || !acceptedTerms || (tier.kind === 'logo' && !logoUrl)}
+          className="mt-5 w-full rounded-xl bg-foreground px-4 py-3 font-semibold text-white transition hover:bg-stone-700 disabled:opacity-50"
+        >
+          {busy
+            ? 'Starting payment…'
+            : `Continue to pay ${formatGBP(tier.priceGBP * 100)}`}
+        </button>
+      )}
     </form>
   )
 }

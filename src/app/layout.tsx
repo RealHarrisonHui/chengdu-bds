@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import { siteUrl } from "@/lib/runtime";
 
 // rankbid.tattoo's typeface, and a good match for dense numeric UI.
 const inter = Inter({
@@ -14,9 +15,17 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(siteUrl()),
   title: "Chengdu BDS",
   description:
     "Bid for a sponsor spot on the Chengdu BDS Kelme football kit. Live 3D preview — see exactly how your logo will look before you pay. Funds training fees, kit and registration so nobody pays to play.",
+  openGraph: {
+    title: "Chengdu BDS — kit auction",
+    description:
+      "Bid for a sponsor spot on the Chengdu BDS Kelme football kit. Live 3D preview.",
+    locale: "en_GB",
+    type: "website",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

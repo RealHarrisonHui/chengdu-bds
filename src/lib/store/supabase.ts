@@ -19,12 +19,22 @@ import type {
   Bid,
   BidResult,
   Pence,
+  PaymentEventKind,
+  PendingPayment,
+  PendingPayload,
+  PendingStatus,
   Sponsor,
   SpotState,
   Supporter,
+  WonBid,
 } from '../types'
 import { fail, sb } from './client'
-import type { BidHistoryEntry, PlaceBidInput } from './memory'
+import type {
+  BidHistoryEntry,
+  PaymentEventRow,
+  PlaceBidInput,
+  SettingsResult,
+} from './memory'
 
 // ---------------------------------------------------------------------------
 // Row shapes, as PostgREST returns them.
@@ -56,6 +66,8 @@ interface SponsorRow {
   /** See Sponsor.printName. Added by supabase/migrations/0002_print_name.sql. */
   print_name: boolean
   hidden: boolean
+  contact_email?: string
+  stripe_customer_id?: string | null
   created_at: string
 }
 
@@ -187,6 +199,8 @@ export async function placeBid(input: PlaceBidInput): Promise<BidResult> {
     p_email: input.email ?? '',
     p_deposit_pence: depositForPence(input.amount),
     p_print_name: input.printName !== false,
+    p_hold_id: input.holdId ?? null,
+    p_stripe_customer_id: input.stripeCustomerId ?? null,
   })
 
   if (error) {
@@ -208,8 +222,8 @@ export async function placeBid(input: PlaceBidInput): Promise<BidResult> {
     // the message text, which is not a stable contract.
     if (error.code === 'PGRST202') {
       console.warn(
-        '[store] place_bid has no p_print_name — apply supabase/migrations/0002_print_name.sql. ' +
-          'Bidding continues, but "logo already includes my name" will not be saved.',
+        '[store] place_bid is missing arguments — apply supabase/migrations/0004_production.sql. ' +
+          'Retrying without hold/customer ids; refunds may miss a bid recorded in this window.',
       )
       const legacy = await sb().rpc('place_bid', {
         p_spot_id: input.spotId,
@@ -219,6 +233,7 @@ export async function placeBid(input: PlaceBidInput): Promise<BidResult> {
         p_logo_url: input.logoUrl ?? null,
         p_email: input.email ?? '',
         p_deposit_pence: depositForPence(input.amount),
+        p_print_name: input.printName !== false,
       })
       if (legacy.error) fail('place_bid', legacy.error)
       return legacy.data as BidResult
@@ -415,6 +430,65 @@ export async function addSupporter(input: {
 }
 
 // ---------------------------------------------------------------------------
+// Payment events
+// ---------------------------------------------------------------------------
+
+/**
+ * Record a payment event.
+ *
+ * Never throws: the ledger is an audit trail, not a precondition. A failed insert here
+ * must not turn a completed release into a 500 that makes the caller retry a refund that
+ * already happened. It logs instead, which is the same trade `/api/bids` makes around the
+ * initial hold.
+ */
+export async function recordPaymentEvent(e: {
+  bidId?: string | null
+  kind: PaymentEventKind
+  amount: Pence
+  provider: string
+  holdId: string | null
+}): Promise<void> {
+  const { error } = await sb().from('payment_events').insert({
+    bid_id: e.bidId ?? null,
+    kind: e.kind,
+    amount_pence: e.amount,
+    provider: e.provider,
+    hold_id: e.holdId,
+  })
+  if (error) {
+    console.error('[store] payment event not recorded:', error.message, e.kind, e.holdId)
+  }
+}
+
+export async function listPaymentEvents(limit = 100): Promise<PaymentEventRow[]> {
+  const { data, error } = await sb()
+    .from('payment_events')
+    .select('id, bid_id, kind, amount_pence, provider, hold_id, created_at')
+    .order('created_at', { ascending: false })
+    .limit(limit)
+  if (error) fail('payment events read', error)
+
+  interface Row {
+    id: string
+    bid_id: string | null
+    kind: PaymentEventRow['kind']
+    amount_pence: number
+    provider: string
+    hold_id: string | null
+    created_at: string
+  }
+  return (data as Row[]).map((r) => ({
+    id: r.id,
+    bidId: r.bid_id,
+    kind: r.kind,
+    amount: r.amount_pence,
+    provider: r.provider,
+    holdId: r.hold_id,
+    createdAt: r.created_at,
+  }))
+}
+
+// ---------------------------------------------------------------------------
 // Admin
 // ---------------------------------------------------------------------------
 
@@ -441,6 +515,7 @@ export async function listSponsorsForAdmin() {
     const zone = bid ? ZONES.find((z) => z.id === bid.spotId) : undefined
     return {
       ...sponsor,
+      email: row.contact_email ?? '',
       spotId: bid?.spotId ?? null,
       spotLabel: zone?.label ?? null,
       amount: bid?.amount ?? 0,
@@ -483,12 +558,15 @@ export async function updateSettings(patch: {
   closesAt?: string
   goal?: Pence
   auctionClosed?: boolean
-}) {
+}): Promise<SettingsResult> {
   const client = sb()
   const row: Record<string, unknown> = {}
   if (patch.closesAt) row.closes_at = patch.closesAt
   if (typeof patch.goal === 'number') row.goal_pence = patch.goal
-  if (typeof patch.auctionClosed === 'boolean') row.auction_closed = patch.auctionClosed
+  // auction_closed is deliberately not set here when closing — close_auction() owns that
+  // flag so the flip and the promotion are one transaction. Re-opening is a plain update,
+  // since it promotes nothing and owes nobody a capture.
+  if (patch.auctionClosed === false) row.auction_closed = false
 
   if (Object.keys(row).length > 0) {
     const { error } = await client.from('settings').update(row).eq('id', 1)
@@ -504,15 +582,34 @@ export async function updateSettings(patch: {
     if (error) fail('deadline reset', error)
   }
 
+  let won: WonBid[] = []
   if (patch.auctionClosed === true) {
-    const { error } = await client
-      .from('bids')
-      .update({ status: 'won' })
-      .eq('status', 'leading')
-    if (error) fail('close-out', error)
+    const { data, error } = await client.rpc('close_auction')
+    if (error) {
+      // Database still on migration 0002, which has no close_auction(). Fall back to the
+      // two-step update so closing keeps working; deposits then need capturing by hand,
+      // which the warning says, because silently collecting nothing is the worse failure.
+      if (error.code === 'PGRST202') {
+        console.warn(
+          '[store] close_auction() is missing — apply supabase/migrations/0003_hold_lifecycle.sql. ' +
+            'The auction will close, but winning deposits will not be captured automatically.',
+        )
+        const flag = await client.from('settings').update({ auction_closed: true }).eq('id', 1)
+        if (flag.error) fail('close-out', flag.error)
+        const promote = await client
+          .from('bids')
+          .update({ status: 'won' })
+          .eq('status', 'leading')
+        if (promote.error) fail('close-out', promote.error)
+      } else {
+        fail('close_auction', error)
+      }
+    } else {
+      won = ((data as { won?: WonBid[] } | null)?.won ?? []) as WonBid[]
+    }
   }
 
-  return getSettings()
+  return { settings: await getSettings(), won }
 }
 
 /** Winners as CSV, for handing to Kelme. */
@@ -540,6 +637,7 @@ export async function winnersCsv(): Promise<string> {
       'spot',
       'tier',
       'sponsor',
+      'email',
       'url',
       'logo_url',
       // The print shop needs this: it decides whether the name is set beneath the artwork.
@@ -553,10 +651,12 @@ export async function winnersCsv(): Promise<string> {
     if (!bid) continue
     const sponsor = sponsors.get(bid.sponsor_id)
     if (!sponsor || sponsor.hidden) continue
+    const row = (sponsorsRes.data as SponsorRow[]).find((r) => r.id === sponsor.id)
     rows.push([
       zone.label,
       zone.tier,
       sponsor.name,
+      row?.contact_email ?? '',
       sponsor.url ?? '',
       sponsor.logoUrl ?? '',
       // No logo means the name is the print, so it is always set.
@@ -589,9 +689,14 @@ export async function __resetDb(): Promise<void> {
   // filter on a delete, and comparing a uuid column against '' is rejected by Postgres
   // with `invalid input syntax for type uuid` (22P02). Every id is non-null, so this
   // matches every row.
-  for (const table of ['payment_events', 'bids', 'sponsors', 'supporters']) {
+  for (const table of ['payment_events', 'pending_payments', 'bids', 'sponsors', 'supporters']) {
     const { error } = await client.from(table).delete().not('id', 'is', null)
-    if (error) fail(`${table} reset`, error)
+    // pending_payments arrives in 0004; a project still on 0003 has no such table.
+    if (error && error.code !== 'PGRST205' && error.code !== '42P01') fail(`${table} reset`, error)
+  }
+  const { error: rateErr } = await client.from('rate_limits').delete().not('key', 'is', null)
+  if (rateErr && rateErr.code !== 'PGRST205' && rateErr.code !== '42P01') {
+    fail('rate_limits reset', rateErr)
   }
   const { error } = await client
     .from('settings')
@@ -642,4 +747,146 @@ export async function seedDemoData(): Promise<void> {
   await addSupporter({ tierId: 'name', name: "Wei's family", email: 'a@example.com' })
   await addSupporter({ tierId: 'logo', name: 'BDS Alumni 2019', email: 'b@example.com' })
   await addSupporter({ tierId: 'name', name: 'Harrison', email: 'c@example.com' })
+}
+
+export async function listSupportersForAdmin() {
+  const { data, error } = await sb()
+    .from('supporters')
+    .select('id, tier_id, name, logo_url, amount_pence, hidden, created_at, contact_email')
+    .order('created_at', { ascending: false })
+  if (error) fail('admin supporters read', error)
+  return (data as Array<SupporterRow & { contact_email?: string }>).map((r) => ({
+    id: r.id,
+    tierId: r.tier_id,
+    name: r.name,
+    email: r.contact_email ?? '',
+    logoUrl: r.logo_url,
+    amount: r.amount_pence,
+    hidden: r.hidden,
+    createdAt: r.created_at,
+  }))
+}
+
+export async function getBidByHoldId(holdId: string): Promise<Bid | null> {
+  const { data, error } = await sb()
+    .from('bids')
+    .select('id, spot_id, sponsor_id, amount_pence, deposit_pence, hold_id, status, created_at')
+    .eq('hold_id', holdId)
+    .maybeSingle()
+  if (error) fail('bid by hold', error)
+  return data ? toBid(data as BidRow) : null
+}
+
+export async function createPendingPayment(input: {
+  paymentIntentId: string
+  kind: PendingPayment['kind']
+  payload: PendingPayload
+}): Promise<PendingPayment> {
+  const { data, error } = await sb()
+    .from('pending_payments')
+    .insert({
+      payment_intent_id: input.paymentIntentId,
+      kind: input.kind,
+      payload: input.payload,
+      status: 'pending',
+    })
+    .select('id, payment_intent_id, kind, payload, status, created_at')
+    .single()
+  if (error) fail('pending insert', error)
+  const row = data as {
+    id: string
+    payment_intent_id: string
+    kind: PendingPayment['kind']
+    payload: PendingPayload
+    status: PendingStatus
+    created_at: string
+  }
+  return {
+    id: row.id,
+    paymentIntentId: row.payment_intent_id,
+    kind: row.kind,
+    payload: row.payload,
+    status: row.status,
+    createdAt: row.created_at,
+  }
+}
+
+export async function getPendingByIntent(
+  paymentIntentId: string,
+): Promise<PendingPayment | null> {
+  const { data, error } = await sb()
+    .from('pending_payments')
+    .select('id, payment_intent_id, kind, payload, status, created_at')
+    .eq('payment_intent_id', paymentIntentId)
+    .maybeSingle()
+  if (error) fail('pending read', error)
+  if (!data) return null
+  const row = data as {
+    id: string
+    payment_intent_id: string
+    kind: PendingPayment['kind']
+    payload: PendingPayload
+    status: PendingStatus
+    created_at: string
+  }
+  return {
+    id: row.id,
+    paymentIntentId: row.payment_intent_id,
+    kind: row.kind,
+    payload: row.payload,
+    status: row.status,
+    createdAt: row.created_at,
+  }
+}
+
+export async function markPending(
+  paymentIntentId: string,
+  status: PendingStatus,
+): Promise<PendingPayment | null> {
+  const { data, error } = await sb()
+    .from('pending_payments')
+    .update({ status })
+    .eq('payment_intent_id', paymentIntentId)
+    .select('id, payment_intent_id, kind, payload, status, created_at')
+    .maybeSingle()
+  if (error) fail('pending update', error)
+  if (!data) return null
+  const row = data as {
+    id: string
+    payment_intent_id: string
+    kind: PendingPayment['kind']
+    payload: PendingPayload
+    status: PendingStatus
+    created_at: string
+  }
+  return {
+    id: row.id,
+    paymentIntentId: row.payment_intent_id,
+    kind: row.kind,
+    payload: row.payload,
+    status: row.status,
+    createdAt: row.created_at,
+  }
+}
+
+export async function consumeRateLimit(
+  key: string,
+  max: number,
+  windowMs: number,
+): Promise<boolean> {
+  const { data, error } = await sb().rpc('consume_rate_limit', {
+    p_key: key,
+    p_max: max,
+    p_window_seconds: Math.max(1, Math.round(windowMs / 1000)),
+  })
+  if (error) {
+    if (error.code === 'PGRST202') {
+      console.warn(
+        '[store] consume_rate_limit() is missing — apply supabase/migrations/0004_production.sql.',
+      )
+      return true
+    }
+    fail('rate limit', error)
+  }
+  return data === true
 }

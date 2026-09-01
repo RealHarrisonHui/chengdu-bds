@@ -13,6 +13,7 @@
  */
 
 import dynamic from 'next/dynamic'
+import Link from 'next/link'
 import { useCallback, useMemo, useState } from 'react'
 import { CAMPAIGN, formatGBP } from '@/lib/config'
 import { SUPPORTER_TIERS } from '@/lib/zones'
@@ -338,6 +339,14 @@ export function AuctionPage({ initial }: { initial: LiveAuction }) {
             league&apos;s kit rules; if a spot can&apos;t be printed as sold we&apos;ll
             move it or refund you. Sponsorship income is handled through the club&apos;s
             own account.
+          </p>
+          <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
+            <Link href="/terms" className="hover:text-foreground">
+              Terms
+            </Link>
+            <Link href="/privacy" className="hover:text-foreground">
+              Privacy
+            </Link>
           </p>
         </div>
       </footer>

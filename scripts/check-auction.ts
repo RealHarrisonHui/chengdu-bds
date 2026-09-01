@@ -77,6 +77,25 @@ async function main() {
   r = await placeBid({ spotId: 'chest-centre', amount: 99999, sponsorName: 'X', email: '' })
   check('rejects a blank email', !r.ok && r.code === 'invalid')
 
+  __resetDb()
+  r = await placeBid({
+    spotId: 'nape',
+    amount: 800,
+    holdId: 'pi_same',
+    ...bidder(1),
+  })
+  const firstId = r.ok ? r.bid.id : ''
+  r = await placeBid({
+    spotId: 'nape',
+    amount: 800,
+    holdId: 'pi_same',
+    ...bidder(1),
+  })
+  check(
+    'replaying the same charge id does not double-bid',
+    r.ok && r.bid.id === firstId,
+  )
+
   // -------------------------------------------------------------------------
   console.log('\nleader bookkeeping:')
   __resetDb()

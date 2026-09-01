@@ -1,9 +1,11 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { CAMPAIGN, depositForPence, formatGBP } from '@/lib/config'
 import { uploadLogo } from '@/lib/uploadLogo'
 import { ZonePreview } from './kit/ZonePreview'
+import { CheckoutFields } from './CheckoutFields'
 import type { AuctionState, SpotState } from '@/lib/types'
 
 interface Props {
@@ -54,6 +56,10 @@ export function BidDialog({ spot, onClose, onBid, initialLogo }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState(false)
+  const [acceptedTerms, setAcceptedTerms] = useState(false)
+  const [paymentIntentId, setPaymentIntentId] = useState<string | null>(null)
+  const [clientSecret, setClientSecret] = useState<string | null>(null)
+  const [publishableKey, setPublishableKey] = useState<string | null>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   const firstFieldRef = useRef<HTMLInputElement>(null)
 
@@ -86,49 +92,70 @@ export function BidDialog({ spot, onClose, onBid, initialLogo }: Props) {
     }
   }
 
+  async function storedArtwork(): Promise<string> {
+    if (pendingFile) {
+      setUploading(true)
+      try {
+        const stored = await uploadLogo(pendingFile)
+        setLogoUrl(stored)
+        setPendingFile(null)
+        return stored
+      } finally {
+        setUploading(false)
+      }
+    }
+    if (!logoUrl) throw new Error('Upload a logo to bid.')
+    return logoUrl
+  }
+
+  async function finishBid(intentId: string) {
+    const res = await fetch('/api/bids', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ paymentIntentId: intentId }),
+    })
+    const json = await res.json()
+    if (!res.ok || !json.ok) {
+      if (json.minNextBid) setAmount(String(json.minNextBid / 100))
+      throw new Error(json.message ?? 'Could not place bid.')
+    }
+    onBid(json.state)
+    setDone(true)
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    if (paymentIntentId && clientSecret) return
     setBusy(true)
     setError(null)
     try {
-      // Upload the try-on's artwork now, not when it was chosen. A `blob:` URL cannot be
-      // stored — the server can't fetch it and no other visitor could load it — so the bid
-      // has to carry a real one. Doing it here means previewing stays a zero-request
-      // action: only an actual bid ever sends the bytes.
-      let storedLogoUrl = logoUrl
-      if (pendingFile) {
-        setUploading(true)
-        try {
-          storedLogoUrl = await uploadLogo(pendingFile)
-          setLogoUrl(storedLogoUrl)
-          setPendingFile(null)
-        } finally {
-          setUploading(false)
-        }
-      }
-
-      const res = await fetch('/api/bids', {
+      const storedLogoUrl = await storedArtwork()
+      const intentRes = await fetch('/api/payments/intent', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
+          kind: 'bid',
           spotId: spot.zoneId,
           amountGBP: Number(amount),
-          sponsorName: name,
+          name,
           email,
           sponsorUrl: url || null,
           logoUrl: storedLogoUrl,
-          // The shirt needs this stored, or a winner's lockup is lost on the next render.
           printName: !nameInLogo,
+          acceptedTerms: true,
         }),
       })
-      const json = await res.json()
-      if (!res.ok || !json.ok) {
-        // A too_low response carries the real minimum, so correct the field for them.
-        if (json.minNextBid) setAmount(String(json.minNextBid / 100))
-        throw new Error(json.message ?? 'Could not place bid.')
+      const intent = await intentRes.json()
+      if (!intentRes.ok || !intent.ok) {
+        throw new Error(intent.message ?? 'Could not start payment.')
       }
-      onBid(json.state)
-      setDone(true)
+      setPaymentIntentId(intent.paymentIntentId)
+      if (intent.mock) {
+        await finishBid(intent.paymentIntentId)
+        return
+      }
+      setClientSecret(intent.clientSecret)
+      setPublishableKey(intent.publishableKey)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not place bid.')
     } finally {
@@ -160,7 +187,7 @@ export function BidDialog({ spot, onClose, onBid, initialLogo }: Props) {
             </h2>
             <p className="mt-2 text-sm text-muted">
               Your logo is on the kit now — rotate the model to see it. If someone
-              outbids you we&apos;ll email {email} and your deposit is released
+              outbids you we&apos;ll email {email} and refund your deposit
               automatically.
             </p>
             <button
@@ -333,14 +360,32 @@ export function BidDialog({ spot, onClose, onBid, initialLogo }: Props) {
 
             <div className="mt-4 rounded-xl border border-line bg-surface p-3 text-xs text-muted">
               A {Math.round(CAMPAIGN.depositRate * 100)}% deposit
-              {validAmount ? ` (${formatGBP(deposit)})` : ''} is held when you bid,
-              minimum {formatGBP(CAMPAIGN.depositMinGBP * 100)}. Outbid means it&apos;s
-              released automatically; win and it counts towards your total.
-              <strong className="text-foreground">
-                {' '}
-                Payments are simulated in this version — nothing is charged.
-              </strong>
+              {validAmount ? ` (${formatGBP(deposit)})` : ''} is charged when you bid,
+              minimum {formatGBP(CAMPAIGN.depositMinGBP * 100)}. If you are outbid it is
+              refunded automatically (typically 5–10 working days). If you win, it
+              counts towards the total and we invoice the rest.
             </div>
+
+            <label className="mt-3 flex cursor-pointer items-start gap-2.5">
+              <input
+                type="checkbox"
+                checked={acceptedTerms}
+                onChange={(e) => setAcceptedTerms(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-line accent-foreground"
+                required
+              />
+              <span className="text-xs leading-relaxed text-muted">
+                I accept the{' '}
+                <Link href="/terms" className="font-medium text-foreground underline">
+                  terms
+                </Link>{' '}
+                and{' '}
+                <Link href="/privacy" className="font-medium text-foreground underline">
+                  privacy policy
+                </Link>
+                .
+              </span>
+            </label>
 
             {error && (
               <p
@@ -351,13 +396,35 @@ export function BidDialog({ spot, onClose, onBid, initialLogo }: Props) {
               </p>
             )}
 
-            <button
-              type="submit"
-              disabled={busy || uploading || !validAmount || !logoUrl}
-              className="mt-4 w-full rounded-xl bg-foreground px-4 py-3 font-semibold text-white transition hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {busy ? 'Placing bid…' : `Bid ${validAmount ? formatGBP(pence) : ''}`}
-            </button>
+            {clientSecret && publishableKey && paymentIntentId ? (
+              <div className="mt-4">
+                <p className="mb-3 text-sm text-muted">
+                  Pay the {formatGBP(deposit)} deposit to place this bid.
+                </p>
+                <CheckoutFields
+                  clientSecret={clientSecret}
+                  publishableKey={publishableKey}
+                  busyLabel="Placing bid…"
+                  payLabel={`Pay ${formatGBP(deposit)} deposit`}
+                  onError={setError}
+                  onPaid={() => finishBid(paymentIntentId)}
+                />
+              </div>
+            ) : (
+              <button
+                type="submit"
+                disabled={
+                  busy ||
+                  uploading ||
+                  !validAmount ||
+                  !logoUrl ||
+                  !acceptedTerms
+                }
+                className="mt-4 w-full rounded-xl bg-foreground px-4 py-3 font-semibold text-white transition hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busy ? 'Starting payment…' : `Continue to pay ${validAmount ? formatGBP(deposit) : ''}`}
+              </button>
+            )}
             <p className="mt-2 text-center text-xs text-muted">
               The club has final say over what goes on the kit.
             </p>

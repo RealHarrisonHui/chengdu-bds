@@ -142,9 +142,12 @@ in-memory store serialises through a promise chain; the Postgres version
 extension. `scripts/check-auction.ts` fires 25 simultaneous identical bids and asserts
 exactly one wins.
 
-**Payments are mocked.** Everything goes through the `PaymentProvider` interface in
-`src/lib/payments/`, so swapping in Stripe is one file. The flow it stands in for: hold a
-deposit on bid, release when outbid, capture on win.
+**Payments.** Everything goes through the `PaymentProvider` interface in
+`src/lib/payments/`. Locally this is a mock that always succeeds. In production it is
+Stripe: the deposit is charged when you bid and refunded if you are outbid; the remaining
+80% is a Stripe Invoice after close. The charge is confirmed *before* the bid is inserted,
+so a declined card cannot put a logo on the kit. Set `PAYMENTS=stripe` locally to talk to
+Stripe; `npm test` never does, even if keys are in `.env.local`.
 
 **Moderation is instant-display.** Logos appear on the kit the moment they upload, with no
 approval queue. `/admin` gives one-click hide, which removes a logo from the public page
@@ -153,6 +156,15 @@ bytes, not the client's MIME type; SVG is rejected since it can carry script.
 
 ## Before going live
 
+- Apply migrations `0001`–`0004` on the live Supabase project (0004 creates the `logos`
+  bucket, rate limits, and the charge-id path on `place_bid`).
+- Set `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, Stripe keys,
+  `STRIPE_WEBHOOK_SECRET` (endpoint `/api/payments/webhook`), `RESEND_API_KEY`,
+  `MAIL_FROM`, `ADMIN_PASSWORD`, `CRON_SECRET`, and `NEXT_PUBLIC_SITE_URL`. Production
+  503s the site without Supabase and 503s bids without Stripe.
+- Point the Stripe webhook at `/api/payments/webhook` for `payment_intent.succeeded`.
+- **Confirm sponsorship income routes through the club's account** rather than a personal
+  Stripe account, and agree an acceptable-sponsor policy.
 - **Ask Kelme for the source artwork.** The mockups are 964×677 and 997×719 with three
   views each, so a front panel is only ~220px wide — a ~4× upscale into the atlas. The
   pattern is currently redrawn procedurally in `src/lib/kit/pattern.ts`, which is sharp
@@ -161,12 +173,10 @@ bytes, not the client's MIME type; SVG is rejected since it can carry script.
   became lower-flank spots on the front, and the £15 supporter tier moved from the shorts
   hem to the shirt's back hem. If shorts are actually being printed, they need their own
   model and atlas space rather than zones quietly relocated.
-- **Confirm sponsorship income routes through the club's account** rather than a personal
-  Stripe account, and agree an acceptable-sponsor policy.
 - **Check the league's kit rules** for restricted placements, then set `sellable: false`
   on any zone that can't be sold.
 - **Set the deadline** in `/admin` to whenever the kit order actually has to go in.
-- Swap the in-memory store for Supabase (schema is written) so bids survive a restart.
+- Fill in `NEXT_PUBLIC_CONTACT_EMAIL` so the privacy page has a controller address.
 
 ## A note on the target
 

@@ -18,8 +18,9 @@ function expected(): string | null {
 
 /** Cookie value is a hash, so the password itself never sits in the browser. */
 export function tokenFor(password: string): string {
+  const pepper = process.env.ADMIN_SECRET ?? ''
   return createHash('sha256')
-    .update(`jersey-admin:${password}`)
+    .update(`jersey-admin:${pepper}:${password}`)
     .digest('hex')
 }
 

@@ -1,58 +1,57 @@
-import { NextResponse } from 'next/server'
-import { addSupporter, getAuctionState } from '@/lib/store'
-import { payments } from '@/lib/payments'
-import { SUPPORTER_BY_ID } from '@/lib/zones'
+import { fulfillCharge } from '@/lib/payments/fulfill'
+import { isMockPayments } from '@/lib/payments'
+import { clientIp, isProduction, jsonError } from '@/lib/runtime'
+import { LIMITS, rateLimit } from '@/lib/rateLimit'
 
 export const dynamic = 'force-dynamic'
 
-/** Fixed-price supporter tier. No bidding — first come, unlimited. */
+/** Fulfil a supporter payment that has already been charged. */
 export async function POST(req: Request) {
+  if (isProduction() && isMockPayments()) {
+    return jsonError('Payments are not configured yet.', 503)
+  }
+
+  if (
+    !(await rateLimit(
+      `supporter:${clientIp(req)}`,
+      LIMITS.supporter.max,
+      LIMITS.supporter.windowMs,
+    ))
+  ) {
+    return jsonError('Too many submissions. Please wait a minute.', 429, {
+      code: 'rate_limited',
+    })
+  }
+
   let body: unknown
   try {
     body = await req.json()
   } catch {
-    return NextResponse.json({ ok: false, message: 'Malformed request.' }, { status: 400 })
+    return jsonError('Malformed request.', 400)
   }
 
-  const b = body as Record<string, unknown>
-  const tierId = typeof b.tierId === 'string' ? b.tierId : ''
-  const name = typeof b.name === 'string' ? b.name : ''
-  const email = typeof b.email === 'string' ? b.email : ''
-  const logoUrl = typeof b.logoUrl === 'string' ? b.logoUrl : null
-
-  const tier = SUPPORTER_BY_ID[tierId]
-  if (!tier) {
-    return NextResponse.json(
-      { ok: false, message: 'Unknown supporter tier.' },
-      { status: 400 },
-    )
-  }
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) {
-    return NextResponse.json(
-      { ok: false, message: 'Enter a valid email address.' },
-      { status: 400 },
-    )
+  const paymentIntentId =
+    typeof (body as Record<string, unknown>).paymentIntentId === 'string'
+      ? ((body as Record<string, unknown>).paymentIntentId as string)
+      : ''
+  if (!paymentIntentId) {
+    return jsonError('Missing payment.', 400)
   }
 
-  const result = await addSupporter({ tierId, name, logoUrl, email })
+  const result = await fulfillCharge(paymentIntentId)
   if (!result.ok) {
-    return NextResponse.json(result, { status: 400 })
+    return Response.json(
+      { ok: false, message: result.message },
+      { status: result.status },
+    )
+  }
+  if (result.kind !== 'supporter') {
+    return jsonError('That payment was for a bid, not a supporter contribution.', 400)
   }
 
-  // Supporter tiers are paid in full up front, so hold and capture together.
-  try {
-    const holdId = await payments.hold(result.supporter.amount, {
-      name: result.supporter.name,
-      email,
-    })
-    await payments.capture(holdId)
-  } catch {
-    // Non-fatal with the mock provider; visible in the payment log.
-  }
-
-  return NextResponse.json({
+  return Response.json({
     ok: true,
     supporter: result.supporter,
-    state: await getAuctionState(),
+    state: result.state,
   })
 }

@@ -21,10 +21,16 @@ import type {
   AuctionState,
   Bid,
   BidResult,
+  DisplacedHold,
   Pence,
+  PaymentEventKind,
+  PendingPayment,
+  PendingPayload,
+  PendingStatus,
   Sponsor,
   SpotState,
   Supporter,
+  WonBid,
 } from '../types'
 
 interface SpotRow {
@@ -34,11 +40,23 @@ interface SpotRow {
   closesAt: string | null
 }
 
+interface SponsorRecord extends Sponsor {
+  email: string
+  stripeCustomerId: string | null
+}
+
+interface SupporterRecord extends Supporter {
+  email: string
+}
+
 interface Db {
   spots: Map<string, SpotRow>
   bids: Bid[]
-  sponsors: Map<string, Sponsor>
-  supporters: Supporter[]
+  sponsors: Map<string, SponsorRecord>
+  supporters: SupporterRecord[]
+  paymentEvents: PaymentEventRow[]
+  pendingPayments: PendingPayment[]
+  rateLimits: Map<string, { count: number; windowStart: number }>
   settings: {
     goal: Pence
     closesAt: string
@@ -66,6 +84,9 @@ function freshDb(): Db {
     bids: [],
     sponsors: new Map(),
     supporters: [],
+    paymentEvents: [],
+    pendingPayments: [],
+    rateLimits: new Map(),
     settings: {
       goal: CAMPAIGN.goalGBP * 100,
       closesAt: CAMPAIGN.defaultClosesAt,
@@ -119,6 +140,19 @@ function serialise<T>(fn: () => T): Promise<T> {
   return run
 }
 
+/**
+ * What `updateSettings` returns.
+ *
+ * The settings row, plus any holds the call made collectable. Closing the auction is the
+ * moment a deposit stops being a hold and becomes money the club is owed, and the caller
+ * is the only layer allowed to talk to the payment provider — so the transition has to be
+ * reported out rather than acted on here. See DisplacedHold.
+ */
+export interface SettingsResult {
+  settings: Db['settings']
+  won: WonBid[]
+}
+
 export interface PlaceBidInput {
   spotId: string
   amount: Pence
@@ -133,11 +167,24 @@ export interface PlaceBidInput {
    * when there is no logo, since the name is then all there is to draw.
    */
   printName?: boolean
+  /** Provider charge id, attached in the same write as the bid so a refund cannot miss it. */
+  holdId?: string | null
+  stripeCustomerId?: string | null
 }
 
 export function placeBid(input: PlaceBidInput): Promise<BidResult> {
   return serialise(() => {
     const d = db()
+
+    // Webhook and the browser both try to fulfil the same charge. The first write wins;
+    // the second must return that row rather than inserting a second bid.
+    if (input.holdId) {
+      const existing = d.bids.find((b) => b.holdId === input.holdId)
+      if (existing) {
+        return { ok: true as const, bid: existing, displaced: null }
+      }
+    }
+
     const row = d.spots.get(input.spotId)
 
     if (!row) {
@@ -211,7 +258,7 @@ export function placeBid(input: PlaceBidInput): Promise<BidResult> {
       }
     }
 
-    const sponsor: Sponsor = {
+    const sponsor: SponsorRecord = {
       id: randomUUID(),
       name: input.sponsorName.trim().slice(0, 80),
       url: input.sponsorUrl?.trim() || null,
@@ -219,11 +266,28 @@ export function placeBid(input: PlaceBidInput): Promise<BidResult> {
       printName: input.printName !== false,
       hidden: false,
       createdAt: new Date(now).toISOString(),
+      email: input.email.trim().toLowerCase(),
+      stripeCustomerId: input.stripeCustomerId ?? null,
     }
     d.sponsors.set(sponsor.id, sponsor)
 
+    // Record who we displaced before overwriting the status, so the route can refund
+    // their deposit. At most one bid is 'leading' per spot (the invariant the Postgres
+    // side makes structural via bids_one_leader_per_spot), so this is at most one charge.
+    let displaced: DisplacedHold | null = null
     for (const b of d.bids) {
-      if (b.spotId === input.spotId && b.status === 'leading') b.status = 'outbid'
+      if (b.spotId === input.spotId && b.status === 'leading') {
+        const previous = d.sponsors.get(b.sponsorId)
+        displaced = {
+          bidId: b.id,
+          holdId: b.holdId,
+          amount: b.depositAmount,
+          totalAmount: b.amount,
+          email: previous?.email ?? null,
+          name: previous?.name ?? null,
+        }
+        b.status = 'outbid'
+      }
     }
 
     const bid: Bid = {
@@ -232,7 +296,7 @@ export function placeBid(input: PlaceBidInput): Promise<BidResult> {
       sponsorId: sponsor.id,
       amount: input.amount,
       depositAmount: depositForPence(input.amount),
-      holdId: null,
+      holdId: input.holdId ?? null,
       status: 'leading',
       createdAt: new Date(now).toISOString(),
     }
@@ -246,7 +310,7 @@ export function placeBid(input: PlaceBidInput): Promise<BidResult> {
       row.closesAt = extendedTo
     }
 
-    return { ok: true as const, bid, extendedTo }
+    return { ok: true as const, bid, extendedTo, displaced }
   })
 }
 
@@ -297,7 +361,15 @@ export function getAuctionState(): AuctionState {
     }
   })
 
-  const supporters = d.supporters.filter((s) => !s.hidden)
+  const supporters = d.supporters.filter((s) => !s.hidden).map((s) => ({
+    id: s.id,
+    tierId: s.tierId,
+    name: s.name,
+    logoUrl: s.logoUrl,
+    amount: s.amount,
+    hidden: s.hidden,
+    createdAt: s.createdAt,
+  }))
 
   // Raised counts leading bids (what we'd collect if it closed now) plus supporters.
   const fromSpots = spots.reduce((sum, s) => sum + (s.highBid ?? 0), 0)
@@ -375,7 +447,7 @@ export function addSupporter(input: {
   if (!input.name?.trim()) return { ok: false, message: 'Enter a name.' }
   if (!input.email?.trim()) return { ok: false, message: 'Enter an email.' }
 
-  const supporter: Supporter = {
+  const supporter: SupporterRecord = {
     id: randomUUID(),
     tierId: tier.id,
     name: input.name.trim().slice(0, 80),
@@ -383,9 +455,51 @@ export function addSupporter(input: {
     amount: tier.priceGBP * 100,
     hidden: false,
     createdAt: new Date().toISOString(),
+    email: input.email.trim().toLowerCase(),
   }
   db().supporters.unshift(supporter)
   return { ok: true, supporter }
+}
+
+// ---------------------------------------------------------------------------
+// Payment events
+//
+// Mirrors the payment_events table. The provider records through the store rather than
+// into a module-level array, because the array was per-process: it emptied on every
+// redeploy and two serverless instances disagreed about what had been charged. An audit
+// trail that forgets is worse than none, since it reads as "nothing happened".
+// ---------------------------------------------------------------------------
+
+export interface PaymentEventRow {
+  id: string
+  bidId: string | null
+  kind: PaymentEventKind
+  amount: Pence
+  provider: string
+  holdId: string | null
+  createdAt: string
+}
+
+export function recordPaymentEvent(e: {
+  bidId?: string | null
+  kind: PaymentEventKind
+  amount: Pence
+  provider: string
+  holdId: string | null
+}): void {
+  db().paymentEvents.unshift({
+    id: randomUUID(),
+    bidId: e.bidId ?? null,
+    kind: e.kind,
+    amount: e.amount,
+    provider: e.provider,
+    holdId: e.holdId,
+    createdAt: new Date().toISOString(),
+  })
+}
+
+export function listPaymentEvents(limit = 100): PaymentEventRow[] {
+  return db().paymentEvents.slice(0, limit)
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +514,7 @@ export function listSponsorsForAdmin() {
       const zone = bid ? ZONES.find((z) => z.id === bid.spotId) : undefined
       return {
         ...s,
+        email: s.email,
         spotId: bid?.spotId ?? null,
         spotLabel: zone?.label ?? null,
         amount: bid?.amount ?? 0,
@@ -427,7 +542,7 @@ export function updateSettings(patch: {
   closesAt?: string
   goal?: Pence
   auctionClosed?: boolean
-}) {
+}): SettingsResult {
   const d = db()
   if (patch.closesAt) {
     d.settings.closesAt = patch.closesAt
@@ -435,13 +550,34 @@ export function updateSettings(patch: {
     for (const row of d.spots.values()) row.closesAt = null
   }
   if (typeof patch.goal === 'number') d.settings.goal = patch.goal
+
+  // Promoting leading → won is what makes a deposit collectable, so the same call reports
+  // the holds now owed a capture. Only the transition reports them: closing an already
+  // closed auction returns an empty list rather than capturing every winner a second time.
+  const won: WonBid[] = []
   if (typeof patch.auctionClosed === 'boolean') {
+    const wasClosed = d.settings.auctionClosed
     d.settings.auctionClosed = patch.auctionClosed
-    if (patch.auctionClosed) {
-      for (const b of d.bids) if (b.status === 'leading') b.status = 'won'
+    if (patch.auctionClosed && !wasClosed) {
+      for (const b of d.bids) {
+        if (b.status === 'leading') {
+          b.status = 'won'
+          const sponsor = d.sponsors.get(b.sponsorId)
+          won.push({
+            bidId: b.id,
+            holdId: b.holdId,
+            amount: b.depositAmount,
+            totalAmount: b.amount,
+            email: sponsor?.email ?? null,
+            name: sponsor?.name ?? null,
+            spotId: b.spotId,
+            customerId: sponsor?.stripeCustomerId ?? null,
+          })
+        }
+      }
     }
   }
-  return d.settings
+  return { settings: { ...d.settings }, won }
 }
 
 export function getSettings() {
@@ -456,6 +592,7 @@ export function winnersCsv(): string {
       'spot',
       'tier',
       'sponsor',
+      'email',
       'url',
       'logo_url',
       // The print shop needs this: it decides whether the name is set beneath the artwork.
@@ -473,6 +610,7 @@ export function winnersCsv(): string {
       zone.label,
       zone.tier,
       sponsor.name,
+      sponsor.email,
       sponsor.url ?? '',
       sponsor.logoUrl ?? '',
       // No logo means the name is the print, so it is always set.
@@ -503,7 +641,7 @@ export function seedDemoData() {
   for (const [spotId, name, amount] of demo) {
     const row = d.spots.get(spotId)
     if (!row) continue
-    const sponsor: Sponsor = {
+    const sponsor: SponsorRecord = {
       id: randomUUID(),
       name,
       url: null,
@@ -511,6 +649,8 @@ export function seedDemoData() {
       printName: true,
       hidden: false,
       createdAt: new Date().toISOString(),
+      email: `${name.toLowerCase().replace(/[^a-z0-9]+/g, '.')}@example.com`,
+      stripeCustomerId: null,
     }
     d.sponsors.set(sponsor.id, sponsor)
     for (const b of d.bids) {
@@ -531,4 +671,68 @@ export function seedDemoData() {
   addSupporter({ tierId: 'name', name: "Wei's family", email: 'a@example.com' })
   addSupporter({ tierId: 'logo', name: 'BDS Alumni 2019', email: 'b@example.com' })
   addSupporter({ tierId: 'name', name: 'Harrison', email: 'c@example.com' })
+}
+
+export function listSupportersForAdmin() {
+  return db().supporters.map((s) => ({
+    id: s.id,
+    tierId: s.tierId,
+    name: s.name,
+    email: s.email,
+    logoUrl: s.logoUrl,
+    amount: s.amount,
+    hidden: s.hidden,
+    createdAt: s.createdAt,
+  }))
+}
+
+export function getBidByHoldId(holdId: string): Bid | null {
+  return db().bids.find((b) => b.holdId === holdId) ?? null
+}
+
+export function createPendingPayment(input: {
+  paymentIntentId: string
+  kind: PendingPayment['kind']
+  payload: PendingPayload
+}): PendingPayment {
+  const row: PendingPayment = {
+    id: randomUUID(),
+    paymentIntentId: input.paymentIntentId,
+    kind: input.kind,
+    payload: input.payload,
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+  }
+  db().pendingPayments.unshift(row)
+  return row
+}
+
+export function getPendingByIntent(paymentIntentId: string): PendingPayment | null {
+  return db().pendingPayments.find((p) => p.paymentIntentId === paymentIntentId) ?? null
+}
+
+export function markPending(
+  paymentIntentId: string,
+  status: PendingStatus,
+): PendingPayment | null {
+  const row = db().pendingPayments.find((p) => p.paymentIntentId === paymentIntentId)
+  if (!row) return null
+  row.status = status
+  return row
+}
+
+/**
+ * True if the request is allowed. Sliding window from the first hit; the counter resets
+ * once the window has elapsed.
+ */
+export function consumeRateLimit(key: string, max: number, windowMs: number): boolean {
+  const now = Date.now()
+  const current = db().rateLimits.get(key)
+  if (!current || now - current.windowStart >= windowMs) {
+    db().rateLimits.set(key, { count: 1, windowStart: now })
+    return true
+  }
+  if (current.count >= max) return false
+  current.count += 1
+  return true
 }

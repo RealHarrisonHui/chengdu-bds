@@ -21,7 +21,7 @@ const QA: Array<{ q: string; a: string }> = [
   },
   {
     q: 'What happens if I get outbid?',
-    a: 'Your deposit hold is released and your logo comes off the preview. You are free to bid again on the same spot or any other one.',
+    a: 'Your deposit is refunded (typically 5–10 working days) and your logo comes off the preview. You are free to bid again on the same spot or any other one.',
   },
   {
     q: 'Where does the money go?',

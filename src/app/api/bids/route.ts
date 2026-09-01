@@ -1,104 +1,54 @@
-import { NextResponse } from 'next/server'
-import { attachHold, getAuctionState, placeBid } from '@/lib/store'
-import { payments } from '@/lib/payments'
-import { poundsToPence } from '@/lib/config'
+import { fulfillCharge } from '@/lib/payments/fulfill'
+import { isMockPayments } from '@/lib/payments'
+import { clientIp, isProduction, jsonError } from '@/lib/runtime'
+import { LIMITS, rateLimit } from '@/lib/rateLimit'
 
 export const dynamic = 'force-dynamic'
 
 /**
- * Place a bid.
+ * Fulfil a bid whose deposit has already been charged.
  *
- * Validation lives in the store (and, on Supabase, inside place_bid()) rather than
- * here, so concurrent bids on the same spot cannot interleave a stale read with a
- * write. This route handles shape-checking and the payment hold only.
+ * The PaymentIntent is created by POST /api/payments/intent and confirmed on the client
+ * (or auto-succeeded under the mock provider). This route only inserts the bid once the
+ * charge is known to have succeeded — the inverse of the old insert-then-hold path.
  */
 export async function POST(req: Request) {
+  if (isProduction() && isMockPayments()) {
+    return jsonError('Payments are not configured yet.', 503)
+  }
+
+  if (!(await rateLimit(`bid:${clientIp(req)}`, LIMITS.bid.max, LIMITS.bid.windowMs))) {
+    return jsonError('Too many bids. Please wait a minute.', 429, { code: 'rate_limited' })
+  }
+
   let body: unknown
   try {
     body = await req.json()
   } catch {
-    return NextResponse.json(
-      { ok: false, code: 'invalid', message: 'Malformed request.' },
-      { status: 400 },
-    )
+    return jsonError('Malformed request.', 400, { code: 'invalid' })
   }
 
-  const b = body as Record<string, unknown>
-  const spotId = typeof b.spotId === 'string' ? b.spotId : ''
-  const amountPounds = Number(b.amountGBP)
-  const sponsorName = typeof b.sponsorName === 'string' ? b.sponsorName : ''
-  const email = typeof b.email === 'string' ? b.email : ''
-  const sponsorUrl = typeof b.sponsorUrl === 'string' ? b.sponsorUrl : null
-  const logoUrl = typeof b.logoUrl === 'string' ? b.logoUrl : null
-  // Defaults to printing the name: that is the safe reading of a missing preference, and it
-  // matches the column default in supabase/migrations/0002_print_name.sql.
-  const printName = b.printName !== false
-
-  if (!spotId || !Number.isFinite(amountPounds) || amountPounds <= 0) {
-    return NextResponse.json(
-      { ok: false, code: 'invalid', message: 'Enter a valid bid amount.' },
-      { status: 400 },
-    )
-  }
-  // Reject sub-penny amounts rather than silently rounding someone's money.
-  const amount = poundsToPence(amountPounds)
-  if (Math.abs(amountPounds * 100 - amount) > 0.001) {
-    return NextResponse.json(
-      { ok: false, code: 'invalid', message: 'Bids can be in whole pence only.' },
-      { status: 400 },
-    )
-  }
-  // Artwork is required, and enforced here rather than only in the form. A logo-less bid
-  // would leave the club with a won spot it cannot print as previewed, and the dialog's
-  // gating is trivially bypassable by posting directly.
-  if (!logoUrl) {
-    return NextResponse.json(
-      { ok: false, code: 'invalid', message: 'Upload a logo to bid.' },
-      { status: 400 },
-    )
-  }
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) {
-    return NextResponse.json(
-      { ok: false, code: 'invalid', message: 'Enter a valid email address.' },
-      { status: 400 },
-    )
+  const paymentIntentId =
+    typeof (body as Record<string, unknown>).paymentIntentId === 'string'
+      ? ((body as Record<string, unknown>).paymentIntentId as string)
+      : ''
+  if (!paymentIntentId) {
+    return jsonError('Missing payment.', 400, { code: 'invalid' })
   }
 
-  const result = await placeBid({
-    spotId,
-    amount,
-    sponsorName,
-    sponsorUrl,
-    logoUrl,
-    email,
-    printName,
-  })
-
+  const result = await fulfillCharge(paymentIntentId)
   if (!result.ok) {
-    const status =
-      result.code === 'not_found'
-        ? 404
-        : result.code === 'too_low' || result.code === 'invalid'
-          ? 400
-          : 409
-    return NextResponse.json(result, { status })
+    return Response.json(
+      { ok: false, code: result.code ?? 'invalid', message: result.message, minNextBid: result.minNextBid },
+      { status: result.status },
+    )
+  }
+  if (result.kind !== 'bid') {
+    return jsonError('That payment was for a supporter contribution, not a bid.', 400)
   }
 
-  // Hold the deposit after the bid is safely recorded. If this throws the bid still
-  // stands — the alternative (holding first) risks charging someone for a bid that
-  // then loses a race, which is worse.
-  try {
-    const holdId = await payments.hold(result.bid.depositAmount, {
-      name: sponsorName,
-      email,
-    })
-    await attachHold(result.bid.id, holdId)
-  } catch {
-    // Deliberately non-fatal; surfaced in /admin via the payment log.
-  }
-
-  return NextResponse.json({
-    ...result,
-    state: await getAuctionState(),
+  return Response.json({
+    ...result.result,
+    state: result.state,
   })
 }

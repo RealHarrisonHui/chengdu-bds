@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import {
   getSettings,
   listSponsorsForAdmin,
+  listSupportersForAdmin,
   setSponsorHidden,
   setSupporterHidden,
   updateSettings,
@@ -9,9 +10,13 @@ import {
   getAuctionState,
   seedDemoData,
   storeBackend,
+  listPaymentEvents,
 } from '@/lib/store'
-import { getPaymentLog, isMockPayments } from '@/lib/payments'
+import { isMockPayments } from '@/lib/payments'
+import { settleWinners } from '@/lib/payments/settle'
 import { ADMIN_COOKIE, checkPassword, isAdmin, tokenFor } from '@/lib/adminAuth'
+import { clientIp, emailEnabled } from '@/lib/runtime'
+import { LIMITS, rateLimit } from '@/lib/rateLimit'
 
 export const dynamic = 'force-dynamic'
 
@@ -30,19 +35,23 @@ export async function GET(req: Request) {
     })
   }
 
-  const [sponsors, settings, state] = await Promise.all([
+  const [sponsors, supporters, settings, state, paymentEvents] = await Promise.all([
     listSponsorsForAdmin(),
+    listSupportersForAdmin(),
     getSettings(),
     getAuctionState(),
+    listPaymentEvents(),
   ])
 
   return NextResponse.json({
     ok: true,
     sponsors,
+    supporters,
     settings,
     state,
-    payments: getPaymentLog(),
+    payments: paymentEvents,
     mockPayments: isMockPayments(),
+    emailEnabled: emailEnabled(),
     // Which store is live. With the in-memory store every bid is lost on redeploy, so
     // this is worth stating in the UI rather than inferring from behaviour.
     storeBackend,
@@ -55,6 +64,12 @@ export async function POST(req: Request) {
 
   // Login is the one action available before authentication.
   if (action === 'login') {
+    if (!(await rateLimit(`login:${clientIp(req)}`, LIMITS.login.max, LIMITS.login.windowMs))) {
+      return NextResponse.json(
+        { ok: false, message: 'Too many attempts. Try again in a few minutes.' },
+        { status: 429 },
+      )
+    }
     const password = typeof body.password === 'string' ? body.password : ''
     if (!checkPassword(password)) {
       return NextResponse.json(
@@ -124,7 +139,12 @@ export async function POST(req: Request) {
       }
       // Sequential: updateSettings can promote leading bids to won, and the state read
       // has to see that.
-      const settings = await updateSettings(patch)
+      const { settings, won } = await updateSettings(patch)
+
+      // Deposits were captured at bid time. Closing invoices the remaining 80% and emails
+      // winners. `won` is only the transition, so a second click does not re-invoice.
+      await settleWinners(won)
+
       return NextResponse.json({
         ok: true,
         settings,
